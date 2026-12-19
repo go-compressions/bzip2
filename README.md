@@ -30,11 +30,16 @@ to trust; the question is what the input can make it hold or spend.
   runs of four into five bytes, which is what the 19-byte slack is for; a test
   asserts `cap` never moves, on random data, zeros, periods of 2 and 3, two equal
   halves and runs of exactly four). The level is checked before it sizes anything.
-- **Time is O(n log n) per block** whatever the bytes: the prefix-doubling sort
-  stops at ⌈log₂ n⌉ rounds, or earlier when no class grew. Measured on a 900 KB
-  block: random 276 ms, period 2 276 ms, zeros 7 ms.
-- Each block allocates about 20 MB of sorter arrays (`TotalAlloc`, level 9),
-  garbage after the block; reusing them across blocks is an open optimisation.
+- **Time is O(n) per block** whatever the bytes. The block is rotated to its
+  least rotation (a Lyndon-word argument: for a power of a Lyndon word, suffix
+  order equals rotation order), and its suffixes are sorted with SA-IS (Nong,
+  Zhang and Chan), taken from Go's `index/suffixarray` (BSD, see
+  `LICENSE.go-sais`). There is no fallback sorter and no input that is slow:
+  8 MiB of one byte, of period 2, 7 or 255, of a Fibonacci word, take 23-185 ms
+  where the reference `bzip2 -9` takes 63-1365 ms. The old prefix-doubling sort
+  is kept in the tests as the oracle, and a fuzz target compares the two.
+- The sorter's arrays (about 9 bytes per block byte at most) belong to the
+  `Writer` and are reused by every block.
 - `FuzzRoundTrip` (arbitrary bytes, split and level) is read back by the standard
   library's decoder, which checks both checksums.
 
@@ -52,6 +57,11 @@ Smaller than the input, and bigger than the reference:
 |---|---|
 | `bzip2 -9` | 11 526 bytes |
 | this | 13 123 bytes (+13.9%) |
+
+On large inputs the gap is smaller: +5.5% on a 17 MB Go binary, +5.2% on 33 MB
+of Go source in a tar, -0.1% on random bytes (measured against bzip2 1.0.8 -9).
+Speed, single core, is on par or better than the reference on every input
+measured (see the pull request that introduced the SA-IS sort for the table).
 
 The gap is one thing, and it is named rather than hidden. bzip2 may use up to
 **six** Huffman tables per block and spends four passes deciding which group of
@@ -84,10 +94,12 @@ one. Every single-block test passed — with one block the two are the same byte
 and the standard library said `block checksum mismatch` the moment a second block
 existed.
 
-**Rotations can be equal.** The prefix-doubling sort stops when no class grew,
-because rotations still sharing a class *are* the same string and no longer prefix
-separates them. Without that, `h` doubles past `n` and the shift goes out of
-bounds — three identical bytes were enough.
+**Rotations can be equal.** A block that is a power of a shorter string has equal
+rotations, and no sort can tell them apart. They always share their last byte,
+so the transform's output is the same whichever one is chosen; the position of
+the original is found from the least rotation. The old doubling sort missed this
+at first: `h` doubled past `n` and the shift went out of bounds — three
+identical bytes were enough.
 
 ## Licence
 

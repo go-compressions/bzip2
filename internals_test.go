@@ -20,7 +20,7 @@ func TestSortRotationsIsAnOrder(t *testing.T) {
 		"", "a", "aa", "aaa", "ab", "ba", "banana", "mississippi",
 		"aaaaaaaa", "abababab", "the quick brown fox", "\x00\xff\x00\xff",
 	} {
-		got := sortRotations([]byte(s))
+		got := sortRotationsDoubling([]byte(s))
 		n := len(s)
 		if len(got) != n {
 			t.Errorf("%q: %d indices, want %d", s, len(got), n)
