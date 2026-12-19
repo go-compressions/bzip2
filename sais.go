@@ -1124,12 +1124,10 @@ func assignID_32(text []int32, sa []int32, numLMS int) int {
 		if n != lastLen {
 			goto New
 		}
-		if uint32(n) >= uint32(len(text)) {
-			// “Length” is really encoded full text, and they match.
-			goto Same
-		}
+		// length_32 stores plain lengths and never encodes text into the
+		// word, so the encoded-text shortcut of assignID_8_32 has no
+		// counterpart here: the actual texts are always compared.
 		{
-			// Compare actual texts.
 			n := int(n)
 			this := text[j:][:n]
 			last := text[lastPos:][:n]
