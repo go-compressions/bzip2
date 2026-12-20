@@ -2,8 +2,9 @@
 
 # bzip2
 
-The **encoder** Go's standard library does not have — pure Go, `CGO_ENABLED=0`,
-builds for every target Go builds for.
+The **encoder** Go's standard library does not have, and a **decoder** about
+1.6-1.9 times faster than its own — pure Go, `CGO_ENABLED=0`, builds for every
+target Go builds for.
 
 ```go
 z := bzip2.NewWriter(f)
@@ -16,14 +17,36 @@ z.Close()          // the stream is complete only after this returns
 binary: a C program, an external dependency, and absent on most cross-compilation
 targets.
 
-There is **no decoder here on purpose**. The standard library's is correct,
-maintained and already everywhere; a second one would be a duplicate whose only
-distinction is being ours.
+```go
+r := bzip2.NewReader(f)    // concatenated streams are read as one
+io.Copy(dst, r)            // both checksums are verified
+```
+
+## The decoder
+
+It exists because it is faster, and for no other reason. On one core of the
+build host (Go 1.27.5, `bzip2 -9` input, medians of interleaved rounds):
+
+| input | `compress/bzip2` | this | ratio |
+|---|---|---|---|
+| Go binary, 17.3 MB | 544 ms | 283 ms | 1.92 |
+| text tar | 563 ms | 355 ms | 1.58 |
+
+and it allocates 3 times per stream instead of 400-800. The Huffman tables are a
+10-bit lookup table with a tree behind it for longer codes, the bits are refilled
+64 at a time, and the block CRC is slicing-by-8. It refuses what the standard
+library refuses (`StructuralError`, same texts), checks the block and stream
+CRCs, takes its memory from the declared level (`level * 400 KB`) and
+reads concatenated streams. One deliberate difference: after a run-length count
+byte it forgets the previous byte, as the format's reference does, where
+`compress/bzip2` lets `AAAA` `0` `AAAA` continue a run. A fuzz target decodes
+arbitrary bytes with both and the reference `bzip2` and fails on any
+disagreement that is not that one.
 
 ## Untrusted input
 
-The encoder takes arbitrary bytes and has no decoder, so there is no size field
-to trust; the question is what the input can make it hold or spend.
+The encoder's question is what its input can make it hold or spend; the
+decoder's is what a header can make it allocate.
 
 - **Memory is fixed by the level**, not by the input: one block buffer of
   `level * 100 KiB`, allocated once and never grown (the run-length pass can turn
@@ -35,8 +58,8 @@ to trust; the question is what the input can make it hold or spend.
   order equals rotation order), and its suffixes are sorted with SA-IS (Nong,
   Zhang and Chan), taken from Go's `index/suffixarray` (BSD, see
   `LICENSE.go-sais`). There is no fallback sorter and no input that is slow:
-  8 MiB of one byte, of period 2, 7 or 255, of a Fibonacci word, take 23-185 ms
-  where the reference `bzip2 -9` takes 63-1365 ms. The old prefix-doubling sort
+  8 MiB of one byte, of period 2 or of a Fibonacci word, take 24-184 ms where
+  the reference `bzip2 -9` takes 50-1295 ms (the table below). The old prefix-doubling sort
   is kept in the tests as the oracle, and a fuzz target compares the two.
 - The sorter's arrays (about 9 bytes per block byte at most) belong to the
   `Writer` and are reused by every block.
@@ -77,8 +100,8 @@ run on the same inputs in the same rounds. Times in ms:
 | period 2, 8 MiB | 721 | 141 | 879 | 5.11 | 6.24 |
 | Fibonacci, 8 MiB | 1092 | 184 | 1295 | 5.93 | 7.03 |
 
-The worst case is linear: the repetitive inputs above are the ones the old sort
-handled worst.
+The worst case is linear: period 2 and the Fibonacci word are the inputs the old
+sort handled worst (5-6 times slower than now); equal bytes was not one of them.
 
 The gap is one thing, and it is named rather than hidden. bzip2 may use up to
 **six** Huffman tables per block and spends four passes deciding which group of

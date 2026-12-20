@@ -1,0 +1,545 @@
+// Copyright (c) 2026, go-compressions
+// SPDX-License-Identifier: BSD-3-Clause
+
+package bzip2
+
+import (
+	"bytes"
+	stdbzip2 "compress/bzip2"
+	"errors"
+	"fmt"
+	"hash/crc32"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"testing/iotest"
+)
+
+// drain reads r to its end or to limit bytes, whichever is first.
+func drain(r io.Reader, limit int64) (out []byte, err error, capped bool) {
+	out, err = io.ReadAll(io.LimitReader(r, limit))
+	if err == nil && int64(len(out)) == limit {
+		capped = true
+	}
+	return out, err, capped
+}
+
+// referenceDecode asks bzip2(1) to decode, for the one input class where the
+// standard library is the one that is wrong. ok is false when there is no tool.
+func referenceDecode(stream []byte) (out []byte, err error, ok bool) {
+	if _, e := exec.LookPath("bzip2"); e != nil {
+		return nil, nil, false
+	}
+	cmd := exec.Command("bzip2", "-dc")
+	cmd.Stdin = bytes.NewReader(stream)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	err = cmd.Run()
+	return stdout.Bytes(), err, true
+}
+
+func errText(err error) string {
+	if err == nil {
+		return "<nil>"
+	}
+	return err.Error()
+}
+
+const diffLimit = 16 << 20
+
+// agree decodes stream with the standard library and with this package and
+// requires the same bytes and the same verdict.
+//
+// There is one intended exception. After a run's count byte of ZERO the
+// standard library keeps counting the repeated byte, so a count of 0 followed
+// by the same byte again is read as a continuing run; bzip2 itself starts a
+// fresh run after EVERY count byte. When the two decoders differ, the reference
+// tool arbitrates, and this package must match IT.
+func agree(t testing.TB, name string, stream []byte) {
+	t.Helper()
+	want, werr, wcap := drain(stdbzip2.NewReader(bytes.NewReader(stream)), diffLimit)
+	got, gerr, gcap := drain(NewReader(bytes.NewReader(stream)), diffLimit)
+	if wcap || gcap {
+		// Only the common prefix is comparable.
+		if n := min(len(got), len(want)); !bytes.Equal(want[:n], got[:n]) {
+			t.Fatalf("%s: outputs differ within the first %d bytes", name, n)
+		}
+		return
+	}
+	if werr != nil && gerr != nil {
+		// On an error the output is whatever was delivered first, which for a
+		// damaged stream is a matter of how far each decoder read ahead; only
+		// the verdict is compared, and not even its wording: the standard
+		// library keeps decoding a truncated block from zero bits and reports
+		// the checksum it then fails, where this package reports the end of the
+		// input. (A stream that succeeds must be equal.)
+		return
+	}
+	if werr == nil && gerr == nil && bytes.Equal(want, got) {
+		return
+	}
+	if rout, rerr, ok := referenceDecode(stream); ok && rerr == nil && len(rout) < diffLimit {
+		if bytes.Equal(rout, got) && gerr == nil {
+			return
+		}
+		t.Fatalf("%s: stdlib and this package differ, and so do we and the reference (%d vs %d bytes, err %v)",
+			name, len(got), len(rout), gerr)
+	}
+	t.Fatalf("%s: stdlib gave %d bytes, err %q; this package gave %d bytes, err %q",
+		name, len(want), errText(werr), len(got), errText(gerr))
+}
+
+func TestDecodeRoundTrip(t *testing.T) {
+	for _, c := range corpus {
+		for _, level := range []int{1, 9} {
+			t.Run(fmt.Sprintf("%s/%d", c.name, level), func(t *testing.T) {
+				stream := compressed(t, c.data, level)
+				got, err := io.ReadAll(NewReader(bytes.NewReader(stream)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(got, c.data) {
+					t.Fatalf("round trip differs: %d bytes back, %d in", len(got), len(c.data))
+				}
+			})
+		}
+	}
+}
+
+// TestDecodeWhatTheToolWrote checks the other direction against bzip2(1).
+func TestDecodeWhatTheToolWrote(t *testing.T) {
+	if _, err := exec.LookPath("bzip2"); err != nil {
+		t.Skip("no bzip2 on PATH")
+	}
+	for _, c := range corpus {
+		for _, level := range []string{"-1", "-9"} {
+			cmd := exec.Command("bzip2", level, "-c")
+			cmd.Stdin = bytes.NewReader(c.data)
+			stream, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(NewReader(bytes.NewReader(stream)))
+			if err != nil || !bytes.Equal(got, c.data) {
+				t.Fatalf("%s %s: %d bytes, err %v", c.name, level, len(got), err)
+			}
+		}
+	}
+}
+
+// skewed has a Huffman code longer than lutBits: byte i occurs about 2^(i/2)
+// times, so the rare symbols get long codes.
+func skewed() []byte {
+	var b []byte
+	x := uint32(1)
+	for i := range 44 {
+		n := 1 << (i / 3)
+		for range n {
+			x = x*1664525 + 1013904223
+			b = append(b, byte(i*3+int(x>>30)%2))
+		}
+	}
+	// A shuffle keeps the block from being a run.
+	for i := len(b) - 1; i > 0; i-- {
+		x = x*1664525 + 1013904223
+		j := int(x>>8) % (i + 1)
+		b[i], b[j] = b[j], b[i]
+	}
+	return b[:min(len(b), 30000)]
+}
+
+// damaged streams: every prefix and every single-bit flip of a few small
+// streams must be treated exactly as the standard library treats them.
+func TestDecodeAgreesOnDamage(t *testing.T) {
+	inputs := [][]byte{
+		[]byte("the quick brown fox jumps over the lazy dog, and then does it again"),
+		bytes.Repeat([]byte("a"), 1000),
+		[]byte("abababababab"),
+		allBytes(),
+		skewed(),
+	}
+	for k, in := range inputs {
+		stream := compressed(t, in, 1)
+		t.Run(fmt.Sprint(k), func(t *testing.T) {
+			for n := range len(stream) {
+				agree(t, fmt.Sprintf("prefix %d", n), stream[:n])
+			}
+			if len(stream) > 600 {
+				return // the flips of a long stream are the fuzzer's job
+			}
+			for i := range len(stream) * 8 {
+				b := bytes.Clone(stream)
+				b[i/8] ^= 0x80 >> (i % 8)
+				agree(t, fmt.Sprintf("flip %d", i), b)
+			}
+		})
+	}
+}
+
+// TestDecodeLongCodes is the slow path of the Huffman decoder, through a stream
+// whose codes are longer than the lookup table, cut at every byte.
+func TestDecodeLongCodes(t *testing.T) {
+	in := skewed()
+	stream := compressed(t, in, 1)
+	got, err := io.ReadAll(NewReader(bytes.NewReader(stream)))
+	if err != nil || !bytes.Equal(got, in) {
+		t.Fatalf("round trip: %d bytes, err %v", len(got), err)
+	}
+	for n := 0; n < len(stream); n += 7 {
+		agree(t, fmt.Sprint("prefix ", n), stream[:n])
+	}
+	for n := len(stream) - 40; n < len(stream); n++ {
+		agree(t, fmt.Sprint("prefix ", n), stream[:n])
+	}
+}
+
+// craft builds a one-block stream from the data as it is BEFORE the BWT (so
+// with its run-length coding already applied), whose block CRC is the CRC of
+// want. tweak may replace the code lengths written in the header, but not the
+// ones the symbols are coded with.
+func craft(raw, want []byte, tweak func([]uint8) []uint8) []byte {
+	var buf bytes.Buffer
+	bw := newBitWriter(&buf)
+	bw.writeBits(32, 'B'<<24|'Z'<<16|'h'<<8|'1')
+	bwt, origPtr := transform(raw)
+	syms, used := moveToFront(bwt)
+	alphaSize := len(used) + 2
+	freq := make([]int32, alphaSize)
+	for _, s := range syms {
+		freq[s]++
+	}
+	lengths := codeLengths(freq, alphaSize)
+	codes := assignCodes(lengths)
+	crc := byteCRC(want)
+
+	z := &Writer{bw: bw}
+	bw.writeBits(48, blockMagic)
+	bw.writeBits(32, uint64(crc))
+	bw.writeZeroBit()
+	bw.writeBits(24, uint64(origPtr))
+	z.writeSymbolMap(used)
+	bw.writeBits(3, 2)
+	numSelectors := (len(syms) + 49) / 50
+	bw.writeBits(15, uint64(numSelectors))
+	for range numSelectors {
+		bw.writeZeroBit()
+	}
+	hdr := lengths
+	if tweak != nil {
+		hdr = tweak(slicesClone(lengths))
+	}
+	for range 2 {
+		z.writeLengths(hdr)
+	}
+	bw.writeSymbols(syms, lengths, codes)
+	bw.writeBits(48, finalMagic)
+	bw.writeBits(32, uint64(combineCRC(0, crc)))
+	_ = bw.close()
+	return buf.Bytes()
+}
+
+// byteCRC is the definition: one table lookup per byte.
+func byteCRC(b []byte) uint32 {
+	crc := ^uint32(0)
+	for _, v := range b {
+		crc = crcTable[byte(crc>>24)^v] ^ crc<<8
+	}
+	return ^crc
+}
+
+// craftSyms builds a level-1 stream with one block over the byte values 'a' and
+// 'b' (so the alphabet is RUNA, RUNB, one move-to-front index and the end of
+// block) whose symbols are exactly syms, whatever they mean.
+func craftSyms(syms []uint16, numSel int) []byte {
+	var buf bytes.Buffer
+	bw := newBitWriter(&buf)
+	bw.writeBits(32, 'B'<<24|'Z'<<16|'h'<<8|'1')
+	bw.writeBits(48, blockMagic)
+	bw.writeBits(32, 0)
+	bw.writeZeroBit()
+	bw.writeBits(24, 0)
+	z := &Writer{bw: bw}
+	z.writeSymbolMap([]byte("ab"))
+	bw.writeBits(3, 2)
+	bw.writeBits(15, uint64(numSel))
+	for range numSel {
+		bw.writeZeroBit()
+	}
+	lengths := []uint8{2, 2, 2, 2}
+	z.writeLengths(lengths)
+	z.writeLengths(lengths)
+	bw.writeSymbols(syms, lengths, assignCodes(lengths))
+	_ = bw.close()
+	return buf.Bytes()
+}
+
+func TestSymbolStreamsThatBreakTheBlockLimits(t *testing.T) {
+	const runb, mtf1, eob = 1, 2, 3
+	many := make([]uint16, 100001)
+	for i := range many {
+		many[i] = mtf1
+	}
+	cases := []struct {
+		name string
+		syms []uint16
+		sels int
+		want string
+	}{
+		{"no selectors", []uint16{eob}, 0, "no tree selectors given"},
+		{"repeat too large", append(slices.Repeat([]uint16{runb}, 21), eob), 1, "repeat count too large"},
+		{"repeat past the end", append(slices.Repeat([]uint16{runb}, 17), eob), 1, "repeats past end of block"},
+		{"more than a block", append(many, eob), 2001, "data exceeds block size"},
+		{"selectors run out", slices.Repeat([]uint16{mtf1}, 60), 1, "insufficient selector indices"},
+		{"empty block", []uint16{eob}, 1, "origPtr out of bounds"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			stream := craftSyms(c.syms, c.sels)
+			agree(t, c.name, stream)
+			_, err := io.ReadAll(NewReader(bytes.NewReader(stream)))
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("got %v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
+func slicesClone(b []uint8) []uint8 { return append([]uint8(nil), b...) }
+
+// TestACountOfZeroEndsTheRun is the one place the standard library is wrong:
+// "AAAA" and a count of 0 is a finished run, and the next A starts a new one,
+// so AAAA 0 AAAA 0 is eight A's. bzip2(1) agrees with this package.
+func TestACountOfZeroEndsTheRun(t *testing.T) {
+	raw := []byte("AAAA\x00AAAA\x00")
+	want := bytes.Repeat([]byte("A"), 8)
+	stream := craft(raw, want, nil)
+	got, err := io.ReadAll(NewReader(bytes.NewReader(stream)))
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("got %q, err %v", got, err)
+	}
+	if rout, rerr, ok := referenceDecode(stream); ok && (rerr != nil || !bytes.Equal(rout, want)) {
+		t.Fatalf("the reference disagrees with the test: %q, %v", rout, rerr)
+	}
+}
+
+func TestRunsAcrossSmallReads(t *testing.T) {
+	in := append(bytes.Repeat([]byte("z"), 600), []byte("tail")...)
+	stream := compressed(t, in, 1)
+	if err := iotest.TestReader(NewReader(bytes.NewReader(stream)), in); err != nil {
+		t.Fatal(err)
+	}
+	if err := iotest.TestReader(NewReader(iotest.OneByteReader(bytes.NewReader(stream))), in); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEqualCodesAreRefused(t *testing.T) {
+	// Every length 1: an oversubscribed code, whose codes collide.
+	stream := craft([]byte("hello, hello"), []byte("hello, hello"), func(l []uint8) []uint8 {
+		for i := range l {
+			l[i] = 1
+		}
+		return l
+	})
+	agree(t, "oversubscribed", stream)
+	_, err := io.ReadAll(NewReader(bytes.NewReader(stream)))
+	if err == nil || !strings.Contains(err.Error(), "equal symbols in Huffman tree") {
+		t.Fatalf("got %v", err)
+	}
+	var se StructuralError
+	if !errors.As(err, &se) {
+		t.Fatalf("%T is not a StructuralError", err)
+	}
+}
+
+func TestAnIncompleteCodeIsDecodedLikeTheStandardLibrary(t *testing.T) {
+	// Longer lengths leave part of the code space unused; both decoders read
+	// the same thing out of it, if only garbage.
+	stream := craft([]byte("incomplete code space"), []byte("incomplete code space"), func(l []uint8) []uint8 {
+		for i := range l {
+			l[i] += 2
+		}
+		return l
+	})
+	agree(t, "incomplete", stream)
+}
+
+func TestConcatenatedStreamsAndTails(t *testing.T) {
+	a := compressed(t, []byte("first stream "), 3)
+	b := compressed(t, []byte("second stream"), 9)
+	both := append(bytes.Clone(a), b...)
+	got, err := io.ReadAll(NewReader(bytes.NewReader(both)))
+	if err != nil || string(got) != "first stream second stream" {
+		t.Fatalf("got %q, err %v", got, err)
+	}
+	agree(t, "concatenated", both)
+	agree(t, "a", a)
+	agree(t, "garbage after", append(bytes.Clone(a), 'X', 'Y', 'Z'))
+	agree(t, "one byte after", append(bytes.Clone(a), 'B'))
+	agree(t, "empty", nil)
+	agree(t, "just BZ", []byte("BZ"))
+	agree(t, "not huffman", []byte("BZx9"))
+	agree(t, "bad level", []byte("BZh0"))
+	agree(t, "bad magic", []byte("XXh9"))
+}
+
+func TestReaderReset(t *testing.T) {
+	z := NewReader(bytes.NewReader(compressed(t, []byte("one"), 9)))
+	if got, err := io.ReadAll(z); err != nil || string(got) != "one" {
+		t.Fatalf("%q %v", got, err)
+	}
+	if _, err := z.Read(make([]byte, 4)); err != io.EOF {
+		t.Fatalf("after the end: %v", err)
+	}
+	z.Reset(bytes.NewReader(compressed(t, []byte("two"), 1)))
+	if got, err := io.ReadAll(z); err != nil || string(got) != "two" {
+		t.Fatalf("%q %v", got, err)
+	}
+}
+
+func TestReadWithAnEmptyBuffer(t *testing.T) {
+	z := NewReader(bytes.NewReader(compressed(t, []byte("data"), 9)))
+	if n, err := z.Read(nil); n != 0 || err != nil {
+		t.Fatalf("Read(nil) = %d, %v", n, err)
+	}
+	got, _ := io.ReadAll(z)
+	if string(got) != "data" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+type stuck struct{}
+
+func (stuck) Read([]byte) (int, error) { return 0, nil }
+
+func TestASourceThatNeverProgressesIsAnError(t *testing.T) {
+	_, err := io.ReadAll(NewReader(stuck{}))
+	if !errors.Is(err, io.ErrNoProgress) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+type brokenAfter struct {
+	r   io.Reader
+	err error
+}
+
+func (b *brokenAfter) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err == io.EOF {
+		return n, b.err
+	}
+	return n, err
+}
+
+func TestASourceErrorIsReportedAsIsAtEveryPlace(t *testing.T) {
+	boom := errors.New("boom")
+	stream := compressed(t, []byte("hello hello hello"), 1)
+	for n := 0; n <= len(stream); n++ {
+		z := NewReader(&brokenAfter{bytes.NewReader(stream[:n]), boom})
+		_, err := io.ReadAll(z)
+		z2 := stdbzip2.NewReader(&brokenAfter{bytes.NewReader(stream[:n]), boom})
+		_, err2 := io.ReadAll(z2)
+		if errText(err) != errText(err2) {
+			t.Fatalf("cut at %d: %v, the standard library says %v", n, err, err2)
+		}
+	}
+}
+
+func TestBlockChecksumMismatchIsReportedAfterTheData(t *testing.T) {
+	stream := craft([]byte("abc"), []byte("abd"), nil) // CRC of the wrong data
+	agree(t, "bad block crc", stream)
+	got, err := io.ReadAll(NewReader(bytes.NewReader(stream)))
+	if string(got) != "abc" || err == nil || !strings.Contains(err.Error(), "block checksum mismatch") {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+func TestSliceBy8MatchesTheByteWiseCRC(t *testing.T) {
+	data := pattern(1000)
+	for n := range 40 {
+		for _, start := range []int{0, 3} {
+			s := data[start : start+n*5]
+			if crcUpdate(0, s) != byteCRC(s) {
+				t.Fatalf("length %d", len(s))
+			}
+		}
+	}
+	// and what it is for: the reflected table is not the same function.
+	if crc32.ChecksumIEEE(data) == crcUpdate(0, data) {
+		t.Fatal("the unreflected CRC equals the reflected one")
+	}
+}
+
+func TestFillByteIsTheSameAsALoop(t *testing.T) {
+	for _, n := range []int{0, 1, 5, 31, 32, 33, 100, 255} {
+		got := make([]byte, n)
+		fillByte(got, 'x')
+		if !bytes.Equal(got, bytes.Repeat([]byte("x"), n)) {
+			t.Fatalf("n=%d", n)
+		}
+	}
+}
+
+// TestDecodeIsBoundedByTheDeclaredLevel: a stream that claims level 1 may not
+// make the decoder allocate more than a level-1 block, whatever follows.
+func TestDecodeIsBoundedByTheDeclaredLevel(t *testing.T) {
+	stream := compressed(t, bytes.Repeat([]byte("q"), 5000), 1)
+	z := NewReader(bytes.NewReader(stream))
+	if _, err := io.ReadAll(z); err != nil {
+		t.Fatal(err)
+	}
+	if got, limit := len(z.tt), 100000; got != limit {
+		t.Fatalf("block table is %d entries, want %d", got, limit)
+	}
+}
+
+// seedFiles writes the fuzz corpus: UPDATE_SEEDS=1 go test -run TestWriteSeeds.
+func TestWriteSeeds(t *testing.T) {
+	if os.Getenv("UPDATE_SEEDS") == "" {
+		t.Skip("set UPDATE_SEEDS=1 to rewrite testdata/fuzz")
+	}
+	dir := filepath.Join("testdata", "fuzz", "FuzzDecodeAgainstStdlib")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i, s := range fuzzSeeds(t) {
+		body := fmt.Sprintf("go test fuzz v1\n[]byte(%q)\n", s)
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("seed%02d", i)), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func fuzzSeeds(t testing.TB) [][]byte {
+	small := func(in []byte, level int) []byte {
+		var buf bytes.Buffer
+		z, _ := NewWriterLevel(&buf, level)
+		_, _ = z.Write(in)
+		_ = z.Close()
+		return buf.Bytes()
+	}
+	return [][]byte{
+		small(nil, 1),
+		small([]byte("hello, hello, hello"), 1),
+		small(bytes.Repeat([]byte("a"), 300), 1),
+		small(allBytes(), 9),
+		small(skewed()[:3000], 1),
+		craft([]byte("AAAA\x00AAAA\x00"), bytes.Repeat([]byte("A"), 8), nil),
+		append(small([]byte("one"), 1), small([]byte("two"), 2)...),
+		[]byte("BZh9\x17rE8P\x90\x00\x00\x00\x00"),
+	}
+}
+
+func FuzzDecodeAgainstStdlib(f *testing.F) {
+	for _, s := range fuzzSeeds(f) {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, stream []byte) {
+		agree(t, "fuzz", stream)
+	})
+}
