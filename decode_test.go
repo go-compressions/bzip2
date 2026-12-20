@@ -499,6 +499,83 @@ func TestBlockChecksumMismatchIsReportedAfterTheData(t *testing.T) {
 	}
 }
 
+// TestStreamChecksumMismatchIsReported: every block is good, the CRC that
+// combines them is not.
+func TestStreamChecksumMismatchIsReported(t *testing.T) {
+	stream := craft([]byte("abc"), []byte("abc"), nil)
+	good, err := io.ReadAll(NewReader(bytes.NewReader(stream)))
+	if string(good) != "abc" || err != nil {
+		t.Fatalf("the unmodified stream gave %q, %v", good, err)
+	}
+	// The last 32 bits before the padding are the stream CRC, so the third byte
+	// from the end lies wholly inside them whatever the padding is.
+	bad := bytes.Clone(stream)
+	bad[len(bad)-3] ^= 0x10
+	agree(t, "bad stream crc", bad)
+	got, err := io.ReadAll(NewReader(bytes.NewReader(bad)))
+	if string(got) != "abc" || err == nil || !strings.Contains(err.Error(), "file checksum mismatch") {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+// TestAnErrorIsSticky: once Read has failed it returns the same error and no
+// data, however often it is called.
+func TestAnErrorIsSticky(t *testing.T) {
+	stream := craft([]byte("abc"), []byte("abd"), nil)
+	z := NewReader(bytes.NewReader(stream))
+	_, first := io.ReadAll(z)
+	if first == nil {
+		t.Fatal("no error")
+	}
+	buf := make([]byte, 8)
+	for range 3 {
+		if n, err := z.Read(buf); n != 0 || err != first {
+			t.Fatalf("Read after the error gave %d, %v; want 0, %v", n, err, first)
+		}
+	}
+}
+
+// TestTheCompressionLevelIsChecked: '1' to '9' are levels, the bytes on either
+// side are not.
+func TestTheCompressionLevelIsChecked(t *testing.T) {
+	stream := craft([]byte("abc"), []byte("abc"), nil)
+	for _, level := range []byte{'0', '1', '9', ':'} {
+		s := bytes.Clone(stream)
+		s[3] = level
+		_, err := io.ReadAll(NewReader(bytes.NewReader(s)))
+		bad := level == '0' || level == ':'
+		if bad != (err != nil && strings.Contains(err.Error(), "invalid compression level")) {
+			t.Fatalf("level %q: %v", level, err)
+		}
+		if !bad && err != nil {
+			t.Fatalf("level %q: %v", level, err)
+		}
+	}
+}
+
+// TestCodeLengthsOutOfRangeAreRefused: a code length is 1 to 20; 0 and 21 are
+// walked to by the delta coding and refused.
+func TestCodeLengthsOutOfRangeAreRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first uint8
+		bad   bool
+	}{{"zero", 0, true}, {"one", 1, false}, {"twenty", 20, false}, {"twenty one", 21, true}} {
+		// Only the header is changed, so the symbols are decoded with other
+		// lengths: the stream may fail further on, but never with this error
+		// unless the length is out of range.
+		stream := craft([]byte("abcabc"), []byte("abcabc"), func(l []uint8) []uint8 {
+			l[0] = tc.first
+			return l
+		})
+		_, err := io.ReadAll(NewReader(bytes.NewReader(stream)))
+		got := err != nil && strings.Contains(err.Error(), "Huffman length out of range")
+		if got != tc.bad {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+	}
+}
+
 func TestSliceBy8MatchesTheByteWiseCRC(t *testing.T) {
 	data := pattern(1000)
 	for n := range 40 {
