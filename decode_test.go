@@ -543,3 +543,33 @@ func FuzzDecodeAgainstStdlib(f *testing.F) {
 		agree(t, "fuzz", stream)
 	})
 }
+
+// resumingSource ends with io.EOF after n bytes and then, wrongly, carries on.
+type resumingSource struct {
+	data []byte
+	n    int
+	cut  bool
+}
+
+func (s *resumingSource) Read(p []byte) (int, error) {
+	if !s.cut {
+		s.cut = true
+		return copy(p, s.data[:s.n]), io.EOF
+	}
+	k := copy(p, s.data[s.n:])
+	s.data = s.data[:s.n]
+	if k == 0 {
+		return 0, io.EOF
+	}
+	return k, nil
+}
+
+// TestASourceIsNotReadAfterItsError: once the source has said io.EOF the stream
+// is over, whatever the source would return if asked again.
+func TestASourceIsNotReadAfterItsError(t *testing.T) {
+	stream := compressed(t, bytes.Repeat([]byte("resume "), 3000), 1)
+	_, err := io.ReadAll(NewReader(&resumingSource{data: stream, n: len(stream) / 2}))
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("got %v, want an unexpected EOF", err)
+	}
+}

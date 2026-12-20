@@ -4,6 +4,7 @@
 package bzip2
 
 import (
+	"cmp"
 	"encoding/binary"
 	"io"
 	"slices"
@@ -77,15 +78,7 @@ func (t *huffTable) init(lengths []uint8, cs *[258]codeSym) error {
 		code += 1 << (32 - lengths[s])
 	}
 	codes := cs[:n]
-	slices.SortFunc(codes, func(a, b codeSym) int {
-		if a.code < b.code {
-			return -1
-		}
-		if a.code > b.code {
-			return 1
-		}
-		return 0
-	})
+	slices.SortFunc(codes, func(a, b codeSym) int { return cmp.Compare(a.code, b.code) })
 	for i := 1; i < n; i++ {
 		if codes[i].code == codes[i-1].code {
 			return StructuralError("equal symbols in Huffman tree")
@@ -310,10 +303,9 @@ func (z *Reader) step() {
 		z.started = z.err == nil
 		return
 	}
+	// At the end of the input the bits read as zeros and the error is already
+	// recorded (fail keeps the first one), so zero falls into the default case.
 	magic := uint64(z.bits(24))<<24 | uint64(z.bits(24))
-	if z.err != nil {
-		return
-	}
 	switch magic {
 	case blockMagic:
 		z.readBlock()
@@ -345,9 +337,6 @@ func (z *Reader) setup() {
 // endStream checks the stream CRC and looks for a concatenated stream.
 func (z *Reader) endStream() {
 	want := z.bits(32)
-	if z.err != nil {
-		return
-	}
 	if z.fileCRC != want {
 		z.fail(StructuralError("file checksum mismatch"))
 		return
