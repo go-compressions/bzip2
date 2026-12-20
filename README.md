@@ -51,15 +51,12 @@ transform more to find redundancy in.
 
 ## How good is it
 
-Smaller than the input, and bigger than the reference:
+Within about 1% of the reference on large inputs, against bzip2 1.0.8 -9:
++0.01% on a 17 MB Go binary (6 456 597 bytes against 6 455 953), +0.95% on 33 MB
+of Go source in a tar (4 271 206 against 4 231 028), -0.05% on random bytes.
+Before the multi-table coder the gap was +2.8% on the binary, +5.6% on the tar
+and +2.7% on 100 KiB of text.
 
-| | 106 KB of English-like text |
-|---|---|
-| `bzip2 -9` | 11 526 bytes |
-| this | 13 123 bytes (+13.9%) |
-
-On large inputs the gap is smaller: +5.5% on a 17 MB Go binary, +5.2% on 33 MB
-of Go source in a tar, -0.1% on random bytes (measured against bzip2 1.0.8 -9).
 Speed, single core, against `bzip2 -9` 1.0.8: faster on text, random and
 repetitive input, and within about 2.5% of it on a Go binary (0.975 of its speed
 there). Measured on one exclusive core (two hardware threads) of a shared
@@ -80,11 +77,14 @@ run on the same inputs in the same rounds. Times in ms:
 The worst case is linear: the repetitive inputs above are the ones the old sort
 handled worst.
 
-The gap is one thing, and it is named rather than hidden. bzip2 may use up to
-**six** Huffman tables per block and spends four passes deciding which group of
-fifty symbols each codes best. This writer emits the **two** the format requires
-as a minimum, identical, with every selector choosing the first. Adding the
-iteration is the obvious next step and changes no bit of the framing around it.
+Each block uses two to six Huffman tables, more of them for longer blocks. The
+groups of fifty symbols start spread over the tables in order, and four passes
+then move every group to the table that codes it in the fewest bits and rebuild
+the tables from what they were given. The speed figures above were measured
+before this stage; with it, on one core of the benchmark host in 3 interleaved
+rounds, the Go binary takes about 925 ms against 820 ms for `bzip2 -9` (0.89 of
+its speed, down from 0.975) and the tar 1341 ms against 2038 ms (1.52 of its
+speed).
 
 ## Verified by other people's decoders
 
