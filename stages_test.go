@@ -41,9 +41,7 @@ func BenchmarkStages(b *testing.B) {
 				t = time.Now()
 				var cw countWriter
 				bw := newBitWriter(&cw)
-				for _, s := range syms {
-					bw.writeBits(uint(lengths[s]), uint64(codes[s]))
-				}
+				bw.writeSymbols(syms, lengths, codes)
 				tBits += time.Since(t)
 			}
 			b.Logf("%-10s sort %7.1f ms  mtf %7.1f ms  huffman %7.1f ms  emit %7.1f ms",

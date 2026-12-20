@@ -28,7 +28,7 @@ func checkAgainstOracle(t testing.TB, s []byte) {
 }
 
 // TestTransformExhaustiveSmall tries EVERY string over a 2-letter alphabet up to
-// length 14 and a 3-letter alphabet up to length 8: all the short periods, all the
+// length 14, a 3-letter alphabet up to length 8 and a 4-letter one up to length 6: all the short periods, all the
 // borders, every Lyndon-power shape.
 func TestTransformExhaustiveSmall(t *testing.T) {
 	for _, c := range []struct{ alpha, maxLen int }{{2, 14}, {3, 8}, {4, 6}} {

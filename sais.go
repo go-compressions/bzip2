@@ -5,8 +5,12 @@
 // Suffix array construction by induced sorting (SA-IS), after Ge Nong, Sen Zhang
 // and Wai Hong Chen, "Two Efficient Algorithms for Linear Time Suffix Array
 // Construction". The functions below are the byte/int32 subset of Go 1.27.5's
-// src/index/suffixarray/sais.go and sais2.go, extracted verbatim by an
-// AST-based copier (names and bodies unchanged).
+// src/index/suffixarray/sais.go and sais2.go, extracted by an AST-based copier
+// with names and bodies unchanged, except for one difference: assignID_32
+// lacks the branch "if uint32(n) >= uint32(len(text)) { goto Same }" that the Go
+// source has (sais2.go:1114-1117). It is unreachable here, because length_32
+// stores plain lengths, always below len(text), and never encodes text into the
+// length word. Keep that in mind when re-syncing with Go.
 
 package bzip2
 

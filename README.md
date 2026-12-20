@@ -60,8 +60,25 @@ Smaller than the input, and bigger than the reference:
 
 On large inputs the gap is smaller: +5.5% on a 17 MB Go binary, +5.2% on 33 MB
 of Go source in a tar, -0.1% on random bytes (measured against bzip2 1.0.8 -9).
-Speed, single core, is on par or better than the reference on every input
-measured (see the pull request that introduced the SA-IS sort for the table).
+Speed, single core, against `bzip2 -9` 1.0.8: faster on text, random and
+repetitive input, and within about 2.5% of it on a Go binary (0.975 of its speed
+there). Measured on one exclusive core (two hardware threads) of a shared
+build host, Go 1.27.5, medians of 7 interleaved rounds, 1-minute load 7 to 9,
+the reference being `bzip2 -9`; "before" is the previous prefix-doubling sort,
+run on the same inputs in the same rounds. Times in ms:
+
+| input | before | now | `bzip2 -9` | before/now | reference/now |
+|---|---|---|---|---|---|
+| text, 100 KiB | 8.97 | 4.63 | 5.48 | 1.94 | 1.18 |
+| Go binary, 23.6 MB | 2368 | 1193 | 1164 | 1.98 | 0.975 |
+| text tar, 17.0 MB | 1563 | 513 | 1067 | 3.05 | 2.08 |
+| random, 8 MiB | 714 | 523 | 559 | 1.37 | 1.07 |
+| equal bytes, 8 MiB | 44.0 | 23.5 | 49.9 | 1.87 | 2.12 |
+| period 2, 8 MiB | 721 | 141 | 879 | 5.11 | 6.24 |
+| Fibonacci, 8 MiB | 1092 | 184 | 1295 | 5.93 | 7.03 |
+
+The worst case is linear: the repetitive inputs above are the ones the old sort
+handled worst.
 
 The gap is one thing, and it is named rather than hidden. bzip2 may use up to
 **six** Huffman tables per block and spends four passes deciding which group of
