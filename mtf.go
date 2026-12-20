@@ -3,6 +3,8 @@
 
 package bzip2
 
+import "bytes"
+
 // The two symbols that encode a run of zeros, and what the rest mean.
 //
 // After the move-to-front pass most of the output is zeros -- that is the whole
@@ -26,6 +28,12 @@ const (
 // moveToFront returns the symbol stream for one block, and which byte values it
 // used.
 func moveToFront(bwt []byte) (syms []uint16, used []byte) {
+	return moveToFrontInto(nil, bwt)
+}
+
+// moveToFrontInto is moveToFront appending to buf[:0], so a Writer reuses one
+// symbol buffer for every block.
+func moveToFrontInto(buf []uint16, bwt []byte) (syms []uint16, used []byte) {
 	var present [256]bool
 	for _, b := range bwt {
 		present[b] = true
@@ -39,23 +47,42 @@ func moveToFront(bwt []byte) (syms []uint16, used []byte) {
 	// The list starts as the used byte values in ascending order, which is what
 	// the decoder builds from the symbol map. Anything else and the two lists
 	// diverge on the first byte.
-	list := make([]byte, len(used))
-	copy(list, used)
+	var list [256]byte
+	nUsed := copy(list[:], used)
 
-	syms = make([]uint16, 0, len(bwt)+len(bwt)/8+2)
+	// A block of n bytes makes at most n+2 symbols: a zero run of k bytes costs
+	// no more than k symbols, and a non-zero byte costs one.
+	if need := len(bwt) + 2; cap(buf) < need {
+		buf = make([]uint16, 0, need)
+	}
+	syms = buf[:0]
 	zeros := 0
 	for _, b := range bwt {
-		j := 0
-		for list[j] != b {
-			j++
-		}
-		if j == 0 {
+		if list[0] == b {
 			zeros++
 			continue
 		}
-		syms = appendZeroRun(syms, zeros)
-		zeros = 0
-		copy(list[1:j+1], list[0:j])
+		// Find b. The distances are small on most data, so the first few slots
+		// are tried inline; the search for a far one is IndexByte, which is
+		// vector code.
+		j := 1
+		for j < 8 && list[j] != b {
+			j++
+		}
+		if j == 8 {
+			j = 8 + bytes.IndexByte(list[8:nUsed], b)
+		}
+		if zeros > 0 {
+			syms = appendZeroRun(syms, zeros)
+			zeros = 0
+		}
+		if j < 16 {
+			for k := j; k > 0; k-- {
+				list[k] = list[k-1]
+			}
+		} else {
+			copy(list[1:j+1], list[:j])
+		}
 		list[0] = b
 		syms = append(syms, uint16(j+1))
 	}

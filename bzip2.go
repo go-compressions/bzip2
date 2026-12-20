@@ -43,6 +43,10 @@ type Writer struct {
 	last   byte
 	runLen int
 
+	// sorter holds the Burrows-Wheeler working memory, reused by every block.
+	sorter blockSorter
+	syms   []uint16 // reused symbol buffer, one block long
+
 	blockCRC  uint32
 	streamCRC uint32
 	wroteAny  bool
@@ -89,8 +93,19 @@ func (z *Writer) Write(p []byte) (int, error) {
 	if z.closed {
 		return 0, ErrClosed
 	}
+	// The first run-length pass, inlined: this loop sees every input byte.
+	//
+	// ⛔ Runs of four or more become four bytes plus a COUNT, and a run of exactly
+	// four becomes five bytes -- so this pass can GROW its input by a quarter. That
+	// is why the block limit is measured here and not on the bytes handed to Write.
+	// The block only grows when a run ends, so that is the only place to look.
 	for _, b := range p {
-		z.addByte(b)
+		if z.runLen > 0 && b == z.last && z.runLen < 259 {
+			z.runLen++
+			continue
+		}
+		z.emitRun()
+		z.last, z.runLen = b, 1
 		if len(z.block) >= z.limit {
 			if err := z.flushBlock(); err != nil {
 				return 0, err
@@ -98,20 +113,6 @@ func (z *Writer) Write(p []byte) (int, error) {
 		}
 	}
 	return len(p), z.bw.err
-}
-
-// addByte feeds one byte through the first run-length pass.
-//
-// ⛔ Runs of four or more become four bytes plus a COUNT, and a run of exactly
-// four becomes five bytes -- so this pass can GROW its input by a quarter. That
-// is why the block limit is measured here and not on the bytes handed to Write.
-func (z *Writer) addByte(b byte) {
-	if z.runLen > 0 && b == z.last && z.runLen < 259 {
-		z.runLen++
-		return
-	}
-	z.emitRun()
-	z.last, z.runLen = b, 1
 }
 
 // emitRun writes the pending run out, and folds its ORIGINAL bytes into the
@@ -127,21 +128,23 @@ func (z *Writer) addByte(b byte) {
 // This is also the only moment that is right: a run is held back until it ends,
 // so until emitRun the bytes are not part of any block yet.
 func (z *Writer) emitRun() {
+	n, v := z.runLen, z.last
 	switch {
-	case z.runLen == 0:
+	case n == 0:
 		return
-	case z.runLen < 4:
-		for range z.runLen {
-			z.block = append(z.block, z.last)
+	case n < 4:
+		for range n {
+			z.block = append(z.block, v)
 		}
 	default:
-		z.block = append(z.block, z.last, z.last, z.last, z.last, byte(z.runLen-4))
+		z.block = append(z.block, v, v, v, v, byte(n-4))
 	}
-	var raw [259]byte
-	for i := range z.runLen {
-		raw[i] = z.last
+	// The CRC of the run's ORIGINAL bytes, n copies of v.
+	crc := ^z.blockCRC
+	for range n {
+		crc = crcTable[byte(crc>>24)^v] ^ crc<<8
 	}
-	z.blockCRC = updateCRC(z.blockCRC, raw[:z.runLen])
+	z.blockCRC = ^crc
 	z.runLen = 0
 }
 
@@ -182,8 +185,9 @@ func (z *Writer) flushBlock() error {
 // writeBlock emits one complete block: its header, its Huffman tables and its
 // symbols.
 func (z *Writer) writeBlock(data []byte, crc uint32) {
-	bwt, origPtr := transform(data)
-	syms, used := moveToFront(bwt)
+	bwt, origPtr := z.sorter.transform(data)
+	syms, used := moveToFrontInto(z.syms, bwt)
+	z.syms = syms
 	alphaSize := len(used) + 2
 
 	freq := make([]int32, alphaSize)
@@ -218,9 +222,7 @@ func (z *Writer) writeBlock(data []byte, crc uint32) {
 	for range numTables {
 		z.writeLengths(lengths)
 	}
-	for _, s := range syms {
-		z.bw.writeBits(uint(lengths[s]), uint64(codes[s]))
-	}
+	z.bw.writeSymbols(syms, lengths, codes)
 }
 
 // writeSymbolMap says which byte values the block uses, as a bitmap of bitmaps:

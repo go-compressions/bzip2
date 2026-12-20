@@ -31,15 +31,6 @@ func init() {
 	}
 }
 
-// updateCRC folds b into val. The initial value is 0.
-func updateCRC(val uint32, b []byte) uint32 {
-	crc := ^val
-	for _, v := range b {
-		crc = crcTable[byte(crc>>24)^v] ^ crc<<8
-	}
-	return ^crc
-}
-
 // combineCRC folds a block's CRC into the stream's.
 //
 // It is a rotate and an xor, not a sum: the stream CRC is defined as this exact
