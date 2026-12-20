@@ -51,7 +51,7 @@ func chooseTables(syms []uint16, alphaSize, nTables int) (lengths [][]uint8, sel
 	}
 	lengths = make([][]uint8, nTables)
 	var packed []uint64
-	for pass := 0; ; pass++ {
+	for pass := range refinePasses + 1 {
 		for t := range freq {
 			clear(freq[t])
 		}
@@ -64,14 +64,16 @@ func chooseTables(syms []uint16, alphaSize, nTables int) (lengths [][]uint8, sel
 		for t := range lengths {
 			lengths[t] = codeLengths(freq[t], alphaSize)
 		}
-		if pass == refinePasses {
-			return lengths, sel
-		}
-		packed = packLengths(packed, lengths)
-		for g := range sel {
-			sel[g] = cheapestPacked(group(syms, g), packed, nTables)
+		// The last round only builds the tables for the assignment the one
+		// before it made, so the tables and the selectors always agree.
+		if pass < refinePasses {
+			packed = packLengths(packed, lengths)
+			for g := range sel {
+				sel[g] = cheapestPacked(group(syms, g), packed, nTables)
+			}
 		}
 	}
+	return lengths, sel
 }
 
 // costBits is the width of one table's running cost inside a packed word. A group

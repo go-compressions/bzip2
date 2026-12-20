@@ -87,6 +87,38 @@ func TestChooseTablesSplitsRegimes(t *testing.T) {
 	}
 }
 
+// The starting split is by position, so regimes that alternate group by group
+// start on the wrong tables and only the passes can separate them.
+func TestChooseTablesRefinementSeparatesInterleavedRegimes(t *testing.T) {
+	const alpha = 8
+	var syms []uint16
+	for g := range 40 {
+		for i := range groupSize {
+			base := 0
+			if g%2 == 1 {
+				base = 5
+			}
+			syms = append(syms, uint16(base+i%2))
+		}
+	}
+	syms = append(syms, alpha-1)
+	lengths, sel := chooseTables(syms, alpha, 2)
+	freq := make([]int32, alpha)
+	for _, s := range syms {
+		freq[s]++
+	}
+	single := groupCost(syms, make([]uint8, len(sel)), [][]uint8{codeLengths(freq, alpha)})
+	multi := groupCost(syms, sel, lengths)
+	if multi >= single*3/4 {
+		t.Errorf("two tables cost %d bits, one costs %d: interleaved regimes were not separated", multi, single)
+	}
+	for g := 2; g < 40; g++ {
+		if sel[g] != sel[g-2] {
+			t.Fatalf("group %d chose table %d, group %d chose %d", g, sel[g], g-2, sel[g-2])
+		}
+	}
+}
+
 func TestChooseTablesTieTakesTheLowestTable(t *testing.T) {
 	l := []uint8{3, 3}
 	p := packLengths(nil, [][]uint8{l, l, l})
