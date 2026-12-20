@@ -51,8 +51,13 @@ func errText(err error) string {
 
 const diffLimit = 16 << 20
 
-// agree decodes stream with the standard library and with this package and
-// requires the same bytes and the same verdict.
+// agree decodes stream with the standard library and with this package.
+//
+// What it checks, exactly: when both succeed, the bytes are equal; when both
+// fail, nothing more (neither the bytes delivered before the error nor its text
+// is compared); when only one fails, or the bytes differ, the stream must be one
+// of the two known differences below, judged by bzip2(1) when it is installed.
+// When one decoder hits diffLimit only the common prefix is compared.
 //
 // There is one intended exception. After a run's count byte of ZERO the
 // standard library keeps counting the repeated byte, so a count of 0 followed
@@ -99,6 +104,13 @@ func agree(t testing.TB, name string, stream []byte) {
 		if _, rerr, ok := referenceDecode(stream); ok && rerr != nil {
 			return
 		}
+	}
+	// Without the bzip2 program the one stream that needs it is judged by a
+	// recorded expectation: eight A's, which TestACountOfZeroEndsTheRun pins and
+	// the program confirms when it is there.
+	if _, _, ok := referenceDecode(stream); !ok && gerr == nil && bytes.Equal(stream, zeroCountStream()) &&
+		bytes.Equal(got, bytes.Repeat([]byte("A"), 8)) {
+		return
 	}
 	t.Fatalf("%s: stdlib gave %d bytes, err %q; this package gave %d bytes, err %q",
 		name, len(want), errText(werr), len(got), errText(gerr))
@@ -354,15 +366,109 @@ func slicesClone(b []uint8) []uint8 { return append([]uint8(nil), b...) }
 // "AAAA" and a count of 0 is a finished run, and the next A starts a new one,
 // so AAAA 0 AAAA 0 is eight A's. bzip2(1) agrees with this package.
 func TestACountOfZeroEndsTheRun(t *testing.T) {
-	raw := []byte("AAAA\x00AAAA\x00")
 	want := bytes.Repeat([]byte("A"), 8)
-	stream := craft(raw, want, nil)
+	stream := zeroCountStream()
 	got, err := io.ReadAll(NewReader(bytes.NewReader(stream)))
 	if err != nil || !bytes.Equal(got, want) {
 		t.Fatalf("got %q, err %v", got, err)
 	}
 	if rout, rerr, ok := referenceDecode(stream); ok && (rerr != nil || !bytes.Equal(rout, want)) {
 		t.Fatalf("the reference disagrees with the test: %q, %v", rout, rerr)
+	}
+}
+
+// zeroCountStream is the stream of eight A's written as AAAA, a count of 0,
+// AAAA, a count of 0.
+func zeroCountStream() []byte {
+	return craft([]byte("AAAA\x00AAAA\x00"), bytes.Repeat([]byte("A"), 8), nil)
+}
+
+// endlessOnes is a source of 0xFF bytes that counts what was taken from it and
+// gives up after limit bytes, so that a decoder that does not stop ends the
+// test instead of running on.
+type endlessOnes struct {
+	taken, limit int
+}
+
+func (s *endlessOnes) Read(p []byte) (int, error) {
+	if s.taken >= s.limit {
+		return 0, io.ErrUnexpectedEOF
+	}
+	n := min(len(p), s.limit-s.taken)
+	for i := range p[:n] {
+		p[i] = 0xff
+	}
+	s.taken += n
+	return n, nil
+}
+
+// TestAnEndlessRunOfSelectorBitsIsRefusedEarly: a selector is an index in unary,
+// so a header that is followed by nothing but one bits must be refused at the
+// seventh, not after the whole input (where the count of ones would also wrap
+// on a 32-bit int).
+func TestAnEndlessRunOfSelectorBitsIsRefusedEarly(t *testing.T) {
+	var buf bytes.Buffer
+	bw := newBitWriter(&buf)
+	bw.writeBits(32, 'B'<<24|'Z'<<16|'h'<<8|'1')
+	bw.writeBits(48, blockMagic)
+	bw.writeBits(32, 0)
+	bw.writeZeroBit()
+	bw.writeBits(24, 0)
+	z := &Writer{bw: bw}
+	z.writeSymbolMap([]byte("ab"))
+	bw.writeBits(3, 2)
+	bw.writeBits(15, 1)
+	// Fill the byte with ones: the rest of the stream is ones too.
+	bw.writeBits(8-bw.n%8, 0xff)
+	if bw.n != 0 {
+		t.Fatalf("%d bits pending: the header is not byte aligned", bw.n)
+	}
+	_ = bw.close()
+	src := &endlessOnes{limit: 64 << 20}
+	r := NewReader(io.MultiReader(&buf, src))
+	_, err := io.ReadAll(r)
+	var se StructuralError
+	if !errors.As(err, &se) || !strings.Contains(err.Error(), "tree index too large") {
+		t.Fatalf("got %v, want the tree index refused", err)
+	}
+	if src.taken > 2*inBufSize {
+		t.Fatalf("%d bytes of the endless run were read before the refusal", src.taken)
+	}
+}
+
+// TestAReaderNeedsNoConstructor: the zero value works once it has been Reset.
+func TestAReaderNeedsNoConstructor(t *testing.T) {
+	in := []byte("the zero value")
+	var z Reader
+	z.Reset(bytes.NewReader(compressed(t, in, 1)))
+	got, err := io.ReadAll(&z)
+	if err != nil || !bytes.Equal(got, in) {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+// TestAllocationsPerStream measures what the README quotes: allocations to
+// decode one stream through a fresh Reader and through a Reader that is Reset.
+func TestAllocationsPerStream(t *testing.T) {
+	stream := compressed(t, pattern(200000), 1)
+	src := bytes.NewReader(stream)
+	fresh := testing.AllocsPerRun(5, func() {
+		src.Reset(stream)
+		if _, err := io.Copy(io.Discard, NewReader(src)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	z := NewReader(src)
+	reused := testing.AllocsPerRun(5, func() {
+		src.Reset(stream)
+		z.Reset(src)
+		if _, err := io.Copy(io.Discard, z); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Logf("fresh Reader: %v allocations per stream, reused Reader: %v", fresh, reused)
+	if fresh > 8 || reused > 2 {
+		t.Fatalf("%v allocations with a fresh Reader (want at most 8), %v with a reused one (want at most 2)", fresh, reused)
 	}
 }
 
@@ -646,7 +752,7 @@ func fuzzSeeds(t testing.TB) [][]byte {
 		small(bytes.Repeat([]byte("a"), 300), 1),
 		small(allBytes(), 9),
 		small(skewed()[:3000], 1),
-		craft([]byte("AAAA\x00AAAA\x00"), bytes.Repeat([]byte("A"), 8), nil),
+		zeroCountStream(),
 		append(small([]byte("one"), 1), small([]byte("two"), 2)...),
 		[]byte("BZh9\x17rE8P\x90\x00\x00\x00\x00"),
 	}

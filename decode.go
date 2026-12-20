@@ -12,7 +12,9 @@ import (
 
 // StructuralError is returned when the compressed data is syntactically
 // invalid. Its text is the standard library's, so a program that matched on it
-// keeps working.
+// keeps working; its type is not: it is this package's own, so a program that
+// matches the standard library's bzip2.StructuralError with errors.As must be
+// changed to match this one.
 type StructuralError string
 
 func (s StructuralError) Error() string { return "bzip2 data invalid: " + string(s) }
@@ -136,17 +138,26 @@ func (t *huffTable) walk(cs []codeSym, level, depth uint, prefix uint32) uint16 
 }
 
 // A Reader decompresses bzip2 data. It decodes the same format as the standard
-// library's compress/bzip2 and refuses the same inputs, including a stream that
-// is several bzip2 streams concatenated.
+// library's compress/bzip2, including a stream that is several bzip2 streams
+// concatenated, and gives the same verdict on the same input, with one known
+// exception: a run-length count of zero ends the run here (as in the bzip2
+// program), where the standard library lets the run continue, so such a stream
+// decodes to different bytes.
+//
+// Like the standard library's decoder, and unlike the bzip2 program, a Reader
+// reports bytes after the last stream as an error, and accepts a Huffman code
+// that is incomplete.
 //
 // A Reader reads from its source in chunks, so it may consume more than the
 // stream: the bytes after the last stream are not recoverable from the source.
 //
 // Memory is bounded by what the stream's header declares: one block-sized table
-// (at most 900 KiB of 4-byte entries) plus about 20 KiB of decoding tables,
-// whatever the input. The OUTPUT is not bounded by the input -- a run of equal
-// bytes is a few bits -- but it is produced only as Read asks for it, never
-// buffered.
+// (at most 900 KiB of 4-byte entries), the 64 KiB input buffer, the selectors
+// (at most 32767 bytes) and about 20 KiB of decoding tables, whatever the
+// input. The OUTPUT is not bounded by the input -- a run of equal bytes is a
+// few bits -- but it is produced only as Read asks for it, never buffered.
+//
+// The zero value of a Reader is ready to use after Reset.
 type Reader struct {
 	src    io.Reader
 	srcErr error // what src returned that has not been reported yet
@@ -182,13 +193,16 @@ type Reader struct {
 
 // NewReader returns a Reader that decompresses r.
 func NewReader(r io.Reader) *Reader {
-	z := &Reader{in: make([]byte, inBufSize)}
+	z := &Reader{}
 	z.Reset(r)
 	return z
 }
 
 // Reset discards the state and starts decompressing r, keeping the buffers.
 func (z *Reader) Reset(r io.Reader) {
+	if z.in == nil {
+		z.in = make([]byte, inBufSize)
+	}
 	z.src, z.srcErr, z.err = r, nil, nil
 	z.pos, z.end, z.acc, z.nacc = 0, 0, 0, 0
 	z.started, z.inBlock = false, false
@@ -409,10 +423,13 @@ func (z *Reader) readBlock() {
 		c := 0
 		for z.bits(1) == 1 {
 			c++
-		}
-		if c >= numTrees {
-			z.fail(StructuralError("tree index too large"))
-			return
+			// Refuse as soon as the index is out of range: the run of one bits
+			// is as long as the input makes it, and neither the count nor the
+			// time spent on it may depend on that length.
+			if c >= numTrees {
+				z.fail(StructuralError("tree index too large"))
+				return
+			}
 		}
 		v := order[c]
 		copy(order[1:c+1], order[:c])

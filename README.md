@@ -25,23 +25,42 @@ io.Copy(dst, r)            // both checksums are verified
 ## The decoder
 
 It exists because it is faster, and for no other reason. On one core of the
-build host (Go 1.27.5, `bzip2 -9` input, medians of interleaved rounds):
+build host (an AMD Ryzen 9 7950X, Go 1.27.5, `bzip2 -9` input, medians of
+interleaved rounds, a fresh standard-library reader against a reused one of
+ours):
 
 | input | `compress/bzip2` | this | ratio |
 |---|---|---|---|
 | Go binary, 17.3 MB | 544 ms | 283 ms | 1.92 |
 | text tar | 563 ms | 355 ms | 1.58 |
 
-and it allocates 3 times per stream instead of 400-800. The Huffman tables are a
+and it allocates 1 time per stream when the Reader is reused through `Reset`
+(5 or 6 for a fresh `NewReader`, which allocates its buffers) instead of
+400-800 for the standard library's. The Huffman tables are a
 10-bit lookup table with a tree behind it for longer codes, the bits are refilled
 64 at a time, and the block CRC is slicing-by-8. It refuses what the standard
-library refuses (`StructuralError`, same texts), checks the block and stream
-CRCs, takes its memory from the declared level (`level * 400 KB`) and
-reads concatenated streams. One deliberate difference: after a run-length count
-byte it forgets the previous byte, as the format's reference does, where
-`compress/bzip2` lets `AAAA` `0` `AAAA` continue a run. A fuzz target decodes
-arbitrary bytes with both and the reference `bzip2` and fails on any
-disagreement that is not that one.
+library refuses (`StructuralError`, same texts, but a type of this package: code
+that matches the standard library's `bzip2.StructuralError` with `errors.As`
+must match this one), checks the block and stream CRCs, takes its memory from
+the declared level (`level * 400 KB`) and reads concatenated streams. A zero
+`Reader` works once it has been `Reset`.
+
+Differences, all of them:
+
+- **After a run-length count byte it forgets the previous byte**, as the format's
+  reference does, where `compress/bzip2` lets `AAAA` `0` `AAAA` continue a run:
+  such a stream decodes to different bytes.
+- **Against the `bzip2` program**, this decoder and `compress/bzip2` agree with
+  each other and both differ from it twice: bytes after the last stream are an
+  error here, where `bzip2 -dc` ignores them and exits 0; and a Huffman code
+  that is incomplete is decoded here, where `bzip2` refuses it.
+
+A fuzz target decodes arbitrary bytes with this package and with
+`compress/bzip2`. It compares the bytes when both succeed and nothing else when
+both fail (neither the bytes delivered before the error nor its text); when only
+one fails, or the bytes differ, it asks the `bzip2` program, and it fails unless
+the stream is one of the two differences above. Without the program, the one
+seed that needs it is judged by a recorded expectation.
 
 ## Untrusted input
 
@@ -63,6 +82,13 @@ decoder's is what a header can make it allocate.
   is kept in the tests as the oracle, and a fuzz target compares the two.
 - The sorter's arrays (about 9 bytes per block byte at most) belong to the
   `Writer` and are reused by every block.
+- **The decoder reads no more than it needs to refuse.** A selector is an index in
+  unary and is refused at the seventh one bit, so an endless run of ones costs
+  one buffer, not the input (a test feeds it 64 MiB of `0xFF` and asserts that
+  at most two buffers were read). The other loops driven by the input are
+  bounded by a counter or by the length of the input: run lengths are refused
+  past 2 Mi, and a code length that walks up and down forever is stopped by the
+  end of the input, in time linear in it.
 - `FuzzRoundTrip` (arbitrary bytes, split and level) is read back by the standard
   library's decoder, which checks both checksums.
 
