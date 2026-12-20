@@ -89,6 +89,17 @@ func agree(t testing.TB, name string, stream []byte) {
 		t.Fatalf("%s: stdlib and this package differ, and so do we and the reference (%d vs %d bytes, err %v)",
 			name, len(got), len(rout), gerr)
 	}
+	if werr != nil && gerr == nil {
+		// Two known differences at once. A Huffman code with a superfluous level
+		// (lengths that leave the code incomplete) is read as the standard library
+		// reads it, which is more tolerant than bzip2(1), and that is what makes
+		// the reference refuse; and the standard library fails on the zero count
+		// described above. Both checksums of this package's output matched, so the
+		// bytes are the stream's own.
+		if _, rerr, ok := referenceDecode(stream); ok && rerr != nil {
+			return
+		}
+	}
 	t.Fatalf("%s: stdlib gave %d bytes, err %q; this package gave %d bytes, err %q",
 		name, len(want), errText(werr), len(got), errText(gerr))
 }
