@@ -308,6 +308,35 @@ func TestSymbolStreamsThatBreakTheBlockLimits(t *testing.T) {
 	}
 }
 
+// TestABlockWithNoSymbolsInUseIsRefusedAsSuch: with an empty symbol map the
+// rest of the block is well formed (an alphabet of RUNA, RUNB... two lengths of
+// 1, one selector, a lone end of block), so only the map itself can be blamed.
+func TestABlockWithNoSymbolsInUseIsRefusedAsSuch(t *testing.T) {
+	var buf bytes.Buffer
+	bw := newBitWriter(&buf)
+	bw.writeBits(32, 'B'<<24|'Z'<<16|'h'<<8|'1')
+	bw.writeBits(48, blockMagic)
+	bw.writeBits(32, 0)
+	bw.writeZeroBit()
+	bw.writeBits(24, 0)
+	z := &Writer{bw: bw}
+	z.writeSymbolMap(nil)
+	bw.writeBits(3, 2)
+	bw.writeBits(15, 1)
+	bw.writeZeroBit()
+	lengths := []uint8{1, 1}
+	z.writeLengths(lengths)
+	z.writeLengths(lengths)
+	bw.writeSymbols([]uint16{1}, lengths, assignCodes(lengths))
+	_ = bw.close()
+	stream := buf.Bytes()
+	agree(t, "no symbols", stream)
+	_, err := io.ReadAll(NewReader(bytes.NewReader(stream)))
+	if err == nil || !strings.Contains(err.Error(), "no symbols in input") {
+		t.Fatalf("got %v, want %q", err, "no symbols in input")
+	}
+}
+
 func slicesClone(b []uint8) []uint8 { return append([]uint8(nil), b...) }
 
 // TestACountOfZeroEndsTheRun is the one place the standard library is wrong:

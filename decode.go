@@ -389,22 +389,17 @@ func (z *Reader) readBlock() {
 			}
 		}
 	}
-	if z.err != nil {
-		return
-	}
 	if nSym == 0 {
 		z.fail(StructuralError("no symbols in input"))
 		return
 	}
 
 	numTrees := int(z.bits(3))
-	if z.err == nil && (numTrees < 2 || numTrees > maxTrees) {
+	if numTrees < 2 || numTrees > maxTrees {
 		z.fail(StructuralError("invalid number of Huffman trees"))
-	}
-	numSel := int(z.bits(15))
-	if z.err != nil {
 		return
 	}
+	numSel := int(z.bits(15))
 
 	// The table used for each group of 50 symbols, move-to-front coded, each
 	// index in unary.
@@ -414,9 +409,6 @@ func (z *Reader) readBlock() {
 		c := 0
 		for z.bits(1) == 1 {
 			c++
-		}
-		if z.err != nil {
-			return
 		}
 		if c >= numTrees {
 			z.fail(StructuralError("tree index too large"))
@@ -450,9 +442,6 @@ func (z *Reader) readBlock() {
 			}
 			lengths[j] = uint8(length)
 		}
-		if z.err != nil {
-			return
-		}
 		if err := z.tables[t].init(lengths, &z.scratch); err != nil {
 			z.fail(err)
 			return
@@ -463,10 +452,10 @@ func (z *Reader) readBlock() {
 		return
 	}
 
+	// No check of z.err here: a failed read leaves n within the block and the
+	// first error is the one kept, so going on only wastes work on a block that
+	// the caller will never see (the same holds for the reads above).
 	n := z.decodeSymbols(&symbols, alphaSize)
-	if z.err != nil {
-		return
-	}
 	if origPtr >= n {
 		z.fail(StructuralError("origPtr out of bounds"))
 		return
