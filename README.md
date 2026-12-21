@@ -152,7 +152,8 @@ the current thresholds):
 (the Go binary; the tar shows the same trend, 0.84-0.94 at x4). Whole inputs are unchanged at
 every scale, since their blocks use six tables anyway. Higher thresholds would
 shrink small streams by 5-24%, so the reference's thresholds are not the best
-for them; this is left as is here and filed as a follow-up.
+for them; this is left as is here and recorded in the CHANGELOG as a follow-up (choosing
+the table count per block, or raising the thresholds).
 
 ## Verified by other people's decoders
 

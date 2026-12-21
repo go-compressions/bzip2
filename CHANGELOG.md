@@ -24,4 +24,5 @@
   the time; fewer passes cost bytes. Open. Sizes are within +0.02% (binary) and
   +0.93% (tar) of the reference.
 - Small streams: higher table-count thresholds would shrink them by 5-24%.
-  Filed as a follow-up.
+  Follow-up, not done in this change: choose the table count per block, or
+  raise the thresholds (measurement in the README).
