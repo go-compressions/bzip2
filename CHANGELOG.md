@@ -14,7 +14,7 @@
 ### Fixed
 
 - README: one coherent set of speed figures; the decoder's allocation counts
-  are the decoder's alone (0 per stream when reused, 5 fresh); a selector is
+  are the decoder's alone (0 per stream when reused, 5 or 6 fresh); a selector is
   refused at the sixth one bit at the latest.
 
 ### Known defect

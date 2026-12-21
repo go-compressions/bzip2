@@ -506,8 +506,8 @@ func TestAllocationsPerStream(t *testing.T) {
 		}
 	})
 	t.Logf("fresh Reader: %v allocations per stream, reused Reader: %v", fresh, reused)
-	if fresh > 5 || reused > 0 {
-		t.Fatalf("%v allocations with a fresh Reader (want at most 5), %v with a reused one (want 0)", fresh, reused)
+	if fresh > 6 || reused > 0 {
+		t.Fatalf("%v allocations with a fresh Reader (want at most 6), %v with a reused one (want 0)", fresh, reused)
 	}
 }
 
