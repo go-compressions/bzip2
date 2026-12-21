@@ -109,13 +109,16 @@ func (c *pctx) decode(s *seg) bool {
 }
 
 type pipeline struct {
-	out   chan *seg   // every segment, in stream order
-	jobs  chan *seg   // the block segments, in stream order
-	free  chan *pctx  // decoder contexts; nil means "not allocated yet"
+	out   chan *seg  // every segment, in stream order
+	jobs  chan *seg  // the block segments, in stream order
+	free  chan *pctx // decoder contexts; nil means "not allocated yet"
 	stop  chan struct{}
 	skipc chan struct{} // closed when the consumer has given up on the workers
 	once  sync.Once
 	skip  sync.Once
+	// maxSeg is parMaxSegment when the pipeline was built: the splitter outlives
+	// the call that made it, so it must not read the package variable.
+	maxSeg int
 }
 
 func (pl *pipeline) shutdown() { pl.once.Do(func() { close(pl.stop) }) }
@@ -128,6 +131,8 @@ func newPipeline(src io.Reader, head []byte, workers int) *pipeline {
 		free:  make(chan *pctx, workers+2),
 		stop:  make(chan struct{}),
 		skipc: make(chan struct{}),
+
+		maxSeg: parMaxSegment,
 	}
 	for range cap(pl.free) {
 		pl.free <- nil
@@ -251,7 +256,7 @@ func (pl *pipeline) split(src io.Reader, buf []byte) {
 			pl.send(&seg{kind: kind, start: start, off: off, buf: buf, n: len(buf), last: true, err: err})
 			return
 		}
-		if len(buf) > parMaxSegment {
+		if len(buf) > pl.maxSeg {
 			if !pl.send(&seg{kind: kind, start: start, off: off, buf: buf, n: len(buf)}) {
 				return
 			}
@@ -343,6 +348,7 @@ func (z *Reader) stopPipeline() {
 // Read stays until that Read returns.
 func (z *Reader) Close() error {
 	z.stopPipeline()
+	z.try = false
 	z.err = ErrReaderClosed
 	return nil
 }

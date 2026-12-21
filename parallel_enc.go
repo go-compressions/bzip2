@@ -36,7 +36,6 @@ func (c *encCtx) run() {
 type encPool struct {
 	n       int
 	created int
-	free    []*encCtx
 	pend    []*encCtx // oldest first
 }
 
@@ -53,11 +52,6 @@ func (z *Writer) setConcurrency(n int) {
 // written out.
 func (z *Writer) getCtx() *encCtx {
 	p := z.par
-	if k := len(p.free); k > 0 {
-		c := p.free[k-1]
-		p.free = p.free[:k-1]
-		return c
-	}
 	if p.created < p.n {
 		p.created++
 		c := &encCtx{block: make([]byte, 0, z.level*100000)}
