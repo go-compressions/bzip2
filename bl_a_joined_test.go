@@ -24,7 +24,7 @@ func TestBuildLengthsTakesJoinedNodesOnceTheLeavesRunOut(t *testing.T) {
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
-					t.Errorf("%s: panicked: %v", c.name, r)
+					t.Errorf("%s: crashed with %v", c.name, r)
 				}
 			}()
 			got := make([]uint8, len(c.weight))

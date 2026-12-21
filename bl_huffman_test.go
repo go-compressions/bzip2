@@ -94,4 +94,3 @@ func TestTwoQueueBuildMatchesTheSortedList(t *testing.T) {
 	check([]int64{5})
 	check([]int64{3, 3})
 }
-
