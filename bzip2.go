@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 )
 
 // The two magic numbers that delimit the blocks, 48 bits each. They are the
@@ -51,6 +52,10 @@ type Writer struct {
 	streamCRC uint32
 	wroteAny  bool
 	closed    bool
+
+	// par is nil on the serial path (concurrency 1) and holds the blocks in
+	// flight otherwise; see parallel_enc.go.
+	par *encPool
 }
 
 // NewWriter returns a Writer at DefaultLevel.
@@ -81,6 +86,7 @@ func newWriter(w io.Writer, level int) *Writer {
 		level: level,
 	}
 	z.block = make([]byte, 0, level*100000)
+	z.setConcurrency(runtime.GOMAXPROCS(0))
 	z.bw.writeBits(8, 'B')
 	z.bw.writeBits(8, 'Z')
 	z.bw.writeBits(8, 'h')
@@ -160,6 +166,9 @@ func (z *Writer) Close() error {
 			return err
 		}
 	}
+	if z.par != nil {
+		z.finishAll()
+	}
 	z.bw.writeBits(48, finalMagic)
 	z.bw.writeBits(32, uint64(z.streamCRC))
 	z.closed = true
@@ -174,6 +183,9 @@ func (z *Writer) Close() error {
 // refuses ("no symbols in input"), which is a good reason for the invariant to
 // live at the call sites where it can be read.
 func (z *Writer) flushBlock() error {
+	if z.par != nil {
+		return z.flushBlockParallel()
+	}
 	z.streamCRC = combineCRC(z.streamCRC, z.blockCRC)
 	z.writeBlock(z.block, z.blockCRC)
 	z.block = z.block[:0]
