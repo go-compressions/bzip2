@@ -68,7 +68,8 @@ seed that needs it is judged by a recorded expectation.
 The encoder's question is what its input can make it hold or spend; the
 decoder's is what a header can make it allocate.
 
-- **Memory is fixed by the level**, not by the input: one block buffer of
+- **Memory is fixed by the level and the concurrency**, not by the input: per
+  block in flight, one block buffer of
   `level * 100 KiB`, allocated once and never grown (the run-length pass can turn
   runs of four into five bytes, which is what the 19-byte slack is for; a test
   asserts `cap` never moves, on random data, zeros, periods of 2 and 3, two equal
@@ -92,6 +93,92 @@ decoder's is what a header can make it allocate.
   end of the input, in time linear in it.
 - `FuzzRoundTrip` (arbitrary bytes, split and level) is read back by the standard
   library's decoder, which checks both checksums.
+
+## Multi-core
+
+Both directions use several cores. `NewWriterOptions(w, WithLevel(9),
+WithConcurrency(n))` and `NewReaderOptions(r, WithConcurrency(n))` take the
+number of blocks worked on at once. The default is `runtime.GOMAXPROCS(0)`;
+`n < 1` means the default, and **`WithConcurrency(1)` is the exact serial path**
+(the code that ran before this option existed). `NewWriter`, `NewWriterLevel` and `NewReader` keep
+their signatures and now use the default. A parallel `Reader` owns goroutines:
+call `Close` (or drop it; a cleanup stops the goroutines).
+
+- **Compression is byte-identical** to the serial encoder for every
+  concurrency: blocks are cut at the same places, encoded independently, and
+  their bit strings are joined in order (blocks are not byte-aligned, so the
+  joiner shifts them) under one combined CRC. A test compares the output for
+  concurrency 1, 2, 3 and 8, levels 1 and 9, block boundaries and adversarial
+  inputs.
+- **Decompression** scans the input for the 48-bit block magic
+  `0x314159265359` at every bit offset, decodes the segments between two magics
+  in parallel and delivers them in order. A magic can also occur inside a
+  block's data; such a segment fails to decode in isolation, and the reader then
+  falls back to the serial decoder from the start of that block, so the result
+  (bytes, errors) is the serial one. Per-block CRCs and the combined stream CRC
+  are checked as before. Fuzzed by `FuzzParallelDecode` (seeds committed).
+- **Memory** is `N` times a block, not a function of the input. Measured
+  (24 MB of text, level 9, `B/op`):
+
+  | concurrency | compress | decompress |
+  |---|---|---|
+  | 1 | 15.7 MB | 3.7 MB |
+  | 2 | 26.0 MB | 30.3 MB |
+  | 4 | 43.5 MB | 41.8 MB |
+  | 8 | 78.2 MB | 64.7 MB |
+
+  Encoder: about `(N + 1)` blocks, each a `level * 100 KiB` buffer plus the
+  sorter (about 9 bytes per block byte), the symbol buffer and the output,
+  roughly 9-10 MB per extra context at level 9. Decoder: about `N + 2`
+  contexts of about 6 MiB, plus the queued segments (at most `2N + 2`, each
+  capped by a fixed segment limit, so a stream with no magic is refused after a
+  bounded read-ahead instead of being buffered). The bomb tests assert a refusal
+  under `GOMEMLIMIT`.
+
+### Speed
+
+Host: AMD Ryzen 9 7950X (shared; Go 1.27.5, linux/amd64), pinned physical cores,
+median of 3 interleaved rounds, 1-minute load below 8. `lbzip2` 2.5,
+`pbzip2` 1.1.13, the distribution's `bzip2`. Times in ms; ours / `bzip2 -9` / `lbzip2` /
+`pbzip2`, with `-n N` / `-pN` for N threads.
+
+Single core (ours at `WithConcurrency(1)`), compress then decompress:
+
+| input | compress | decompress |
+|---|---|---|
+| binary 17.3 MB | 790 / 741 / 641 / 766 | 274 / 481 / 280 / 460 |
+| random 8 MiB | 527 / 549 / 525 / 581 | 205 / 362 / 253 / 363 |
+| text-tar 33.6 MB | 1156 / 1929 / 950 / 2063 | 347 / 506 / 359 / 509 |
+| worst-fibonacci | 187 / 1315 / 334 / 1314 | 120 / 127 / 125 / 127 |
+| worst-period2 | 144 / 886 / 85 / 910 | 22 / 36 / 32 / 39 |
+
+N cores, compress then decompress (the host had 6 idle physical cores for the
+last row; it is not the whole machine):
+
+| input | N | compress | decompress |
+|---|---|---|---|
+| binary | 2 | 461 / 744 / 324 / 401 | 149 / 453 / 152 / 441 |
+| binary | 4 | 271 / 763 / 175 / 241 | 85 / 455 / 96 / 443 |
+| binary | 6 | 185 / 743 / 135 / 171 | 57 / 448 / 75 / 439 |
+| text-tar | 2 | 652 / 1925 / 491 / 1040 | 181 / 490 / 182 / 493 |
+| text-tar | 4 | 376 / 1954 / 287 / 536 | 107 / 498 / 133 / 470 |
+| text-tar | 6 | 269 / 1944 / 199 / 421 | 73 / 492 / 89 / 472 |
+| random | 4 | 204 / 560 / 241 / 204 | 75 / 356 / 94 / 352 |
+| worst-fibonacci | 4 | 76 / 1298 / 116 / 425 | 120 / 129 / 48 / 125 |
+
+Where we win: single-core decompression (1.2-1.8x faster than `bzip2` and
+`pbzip2`, ahead of `lbzip2` on random data); multi-core decompression is 4-6x
+faster (5-8x) than `pbzip2`, which does not scale on a single-stream file, and ahead
+of `lbzip2` on the large inputs; compression is on par with or ahead of
+`pbzip2`.
+
+Where we lose, honestly: `lbzip2` compresses faster than we do at every thread
+count on binary and text (about 1.3x at N=4 and 1.35x at N=6 on text; 1.2x
+single core), and on many-block inputs of repetitive data it is faster in both
+directions. Single-core binary compression is 6% slower than `bzip2 -9`. Our
+output is about 5% larger than `bzip2 -9` on binary and text (the encoder uses
+one Huffman table). A stream with few blocks cannot use more cores than it has
+blocks, and `worst-fibonacci` decompression does not scale (one dominant block).
 
 ## Levels are a block size
 

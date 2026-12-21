@@ -68,7 +68,7 @@ func benchInputs(tb testing.TB) (names []string, data map[string][]byte) {
 
 func compressOurs(b []byte) int {
 	var out countWriter
-	w, _ := NewWriterLevel(&out, 9)
+	w, _ := NewWriterOptions(&out, WithLevel(9), WithConcurrency(1)) // single core
 	_, _ = w.Write(b)
 	_ = w.Close()
 	return int(out)

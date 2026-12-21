@@ -1,6 +1,38 @@
 # Changelog
 
-## Unreleased (after v0.3.1)
+Versions follow [semver](https://semver.org); below v1, a breaking change bumps
+the minor.
+
+## Unreleased (proposed v0.4.0)
+
+### Added
+
+- **Multi-core compression.** Blocks are compressed concurrently and written in
+  order. The output is byte-identical to the serial encoder's for every
+  concurrency value (a test asserts it for 1, 2, 3 and 8, at levels 1 and 9, on
+  block boundaries and on the adversarial inputs).
+- **Multi-core decompression.** The stream is scanned for the 48-bit block magic
+  at bit granularity; candidate blocks are decoded concurrently and chained in
+  order. A false magic (the same 48 bits inside a block's data) is detected when
+  the chain does not close, and the decoder falls back to the serial path from
+  that block on. The per-block CRCs and the combined stream CRC are still
+  checked, and every error is the serial decoder's (a fuzz target and an
+  equality corpus assert it).
+- `WithConcurrency(n)`, `WithLevel(level)`, `NewWriterOptions`,
+  `NewReaderOptions`. The default is `runtime.GOMAXPROCS(0)`; `1` is the exact
+  serial path.
+- `Reader.Close`, which stops the decoder's goroutines. A Reader that is
+  dropped without `Close` is cleaned up by the garbage collector.
+- `FuzzParallelDecode`, with its corpus.
+
+### Changed
+
+- `NewWriter`, `NewWriterLevel` and `NewReader` are parallel by default
+  (hence the MINOR bump). Memory grows with the concurrency; see the README for
+  the formula. Pass `WithConcurrency(1)` to `NewWriterOptions` /
+  `NewReaderOptions` for the old footprint.
+
+## v0.3.2
 
 - Test and doc nits from the #12/#15 reviews: `TestAllocationsPerStream` now
   says the cause of the macOS flake is UNKNOWN (the io.Discard pool theory in
