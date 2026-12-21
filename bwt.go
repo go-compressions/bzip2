@@ -90,26 +90,25 @@ func (b *blockSorter) transform(s []byte) (out []byte, origPtr int) {
 	copy(rot, s[r:])
 	copy(rot[n-r:], s[:r])
 
-	clear(sa)
-	sais_8_32(rot, 256, sa, b.tmp)
-
 	// Row of the unrotated block: it starts at index (n-r) mod n of rot.
-	home := int32(0)
+	home := 0
 	if r != 0 {
-		home = int32(n - r)
+		home = n - r
 	}
-	last := rot[n-1]
-	for i, p := range sa {
-		if p == home {
-			origPtr = i
-		}
-		if p == 0 {
-			out[i] = last
-		} else {
-			out[i] = rot[p-1]
-		}
+	if n == 1 {
+		out[0] = rot[0]
+		return out, 0
 	}
-	return out, origPtr
+
+	// The final induction scans leave the BWT byte in every slot of sa (see
+	// sais_bwt.go), so there is no gather pass over rot.
+	clear(sa)
+	zeroRow, homeRow := saisBWT_8_32(rot, sa, b.tmp, home)
+	for i, c := range sa {
+		out[i] = byte(c)
+	}
+	out[zeroRow] = rot[n-1]
+	return out, homeRow
 }
 
 // transform is the allocating form, for tests.
