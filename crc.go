@@ -3,6 +3,8 @@
 
 package bzip2
 
+import "encoding/binary"
+
 // ⛔ This is CRC-32/BZIP2, which is NOT the CRC-32 everything else uses.
 //
 // The common one (hash/crc32.IEEE) is REFLECTED: it walks bits from the least
@@ -29,6 +31,37 @@ func init() {
 		}
 		crcTable[i] = crc
 	}
+}
+
+// crcSlice[k][i] is the CRC register after byte i followed by k zero bytes,
+// which lets crcUpdate fold eight bytes with eight independent loads.
+var crcSlice [8][256]uint32
+
+func init() {
+	crcSlice[0] = crcTable
+	for k := 1; k < 8; k++ {
+		for i := range crcSlice[k] {
+			p := crcSlice[k-1][i]
+			crcSlice[k][i] = crcTable[byte(p>>24)] ^ p<<8
+		}
+	}
+}
+
+// crcUpdate is updateCRC, eight bytes at a time (slicing-by-8).
+func crcUpdate(val uint32, b []byte) uint32 {
+	crc := ^val
+	for len(b) >= 8 {
+		x := crc ^ binary.BigEndian.Uint32(b)
+		crc = crcSlice[7][x>>24] ^ crcSlice[6][byte(x>>16)] ^
+			crcSlice[5][byte(x>>8)] ^ crcSlice[4][byte(x)] ^
+			crcSlice[3][b[4]] ^ crcSlice[2][b[5]] ^
+			crcSlice[1][b[6]] ^ crcSlice[0][b[7]]
+		b = b[8:]
+	}
+	for _, v := range b {
+		crc = crcTable[byte(crc>>24)^v] ^ crc<<8
+	}
+	return ^crc
 }
 
 // combineCRC folds a block's CRC into the stream's.
