@@ -126,6 +126,13 @@ run on the same inputs in the same rounds. Times in ms:
 | period 2, 8 MiB | 721 | 141 | 879 | 5.11 | 6.24 |
 | Fibonacci, 8 MiB | 1092 | 184 | 1295 | 5.93 | 7.03 |
 
+Building the BWT directly in the last two induction scans (libsais's idea, see
+`sais_bwt.go`) was measured and changes the speed by no more than noise: end to
+end 0.999-1.03 of the table above on a Go binary, 33 MB of text, random and
+period-7 input (9 interleaved rounds, one exclusive core); the gather it removes
+is a small, cache-friendly pass in Go, and Go has no prefetch, which is where
+libsais gets the rest. The output is byte-identical.
+
 The worst case is linear: period 2 and the Fibonacci word are the inputs the old
 sort handled worst (5-6 times slower than now); equal bytes was not one of them.
 

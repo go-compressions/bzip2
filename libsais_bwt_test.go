@@ -8,19 +8,28 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 )
 
 // transformGather is the path before the direct BWT construction, kept as the
 // differential oracle: a full suffix array from SA-IS, then a gather of the column.
+var (
+	gatherOut, gatherRot []byte
+	gatherSA             []int32
+)
+
 func transformGather(s []byte) (out []byte, origPtr int) {
 	n := len(s)
-	out = make([]byte, n)
+	if cap(gatherOut) < n { // reused, like the production sorter's buffers
+		gatherOut, gatherRot, gatherSA = make([]byte, n), make([]byte, n), make([]int32, n)
+	}
+	out, rot, sa := gatherOut[:n], gatherRot[:n], gatherSA[:n]
+	clear(sa)
 	if n == 0 {
 		return out, 0
 	}
-	rot := make([]byte, n)
-	sa := make([]int32, n)
 	tmp := make([]int32, 2*256)
 	r := leastRotation(s)
 	copy(rot, s[r:])
@@ -143,4 +152,31 @@ func FuzzDirectBWT(f *testing.F) {
 		}
 		checkDirectBWT(t, s)
 	})
+}
+
+// BenchmarkBWTStage times the block transform alone, direct construction against
+// the gather path, interleaved in rounds on 900 KB blocks (single core).
+func BenchmarkBWTStage(b *testing.B) {
+	names, data := benchInputs(b)
+	var sorter blockSorter
+	for _, name := range names {
+		in := data[name]
+		if len(in) < 900000 || name[:5] == "worst" {
+			continue
+		}
+		blk := in[len(in)/2 : len(in)/2+900000-19]
+		var td, tg []time.Duration
+		for range 15 {
+			t := time.Now()
+			sorter.transform(blk)
+			td = append(td, time.Since(t))
+			t = time.Now()
+			transformGather(blk)
+			tg = append(tg, time.Since(t))
+		}
+		slices.Sort(td)
+		slices.Sort(tg)
+		b.Logf("%-9s direct %6.2f ms  gather path %6.2f ms  ratio %.3f", name,
+			float64(td[7])/1e6, float64(tg[7])/1e6, float64(tg[7])/float64(td[7]))
+	}
 }
