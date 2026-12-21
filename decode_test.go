@@ -436,6 +436,41 @@ func TestAnEndlessRunOfSelectorBitsIsRefusedEarly(t *testing.T) {
 	}
 }
 
+// TestASelectorIndexIsRefusedAtTheNumberOfTrees: with two trees, the unary
+// selector 10 (index 1) is the last one in range and 110 (index 2) is the first
+// one out of range.
+func TestASelectorIndexIsRefusedAtTheNumberOfTrees(t *testing.T) {
+	for _, tc := range []struct {
+		ones    uint
+		refused bool
+	}{{0, false}, {1, false}, {2, true}, {3, true}} {
+		var buf bytes.Buffer
+		bw := newBitWriter(&buf)
+		bw.writeBits(32, 'B'<<24|'Z'<<16|'h'<<8|'1')
+		bw.writeBits(48, blockMagic)
+		bw.writeBits(32, 0)
+		bw.writeZeroBit()
+		bw.writeBits(24, 0)
+		z := &Writer{bw: bw}
+		z.writeSymbolMap([]byte("ab"))
+		bw.writeBits(3, 2)
+		bw.writeBits(15, 1)
+		for range tc.ones {
+			bw.writeBits(1, 1)
+		}
+		bw.writeZeroBit()
+		for range 8 {
+			bw.writeBits(8, 0)
+		}
+		_ = bw.close()
+		_, err := io.ReadAll(NewReader(&buf))
+		got := err != nil && strings.Contains(err.Error(), "tree index too large")
+		if got != tc.refused {
+			t.Errorf("%d one bits: err %v, tree index refused = %v, want %v", tc.ones, err, got, tc.refused)
+		}
+	}
+}
+
 // TestAReaderNeedsNoConstructor: the zero value works once it has been Reset.
 func TestAReaderNeedsNoConstructor(t *testing.T) {
 	in := []byte("the zero value")
