@@ -6,7 +6,10 @@ package bzip2
 import (
 	"bytes"
 	stdbzip2 "compress/bzip2"
+	"fmt"
 	"io"
+	"os"
+	"strings"
 	"testing"
 )
 
@@ -18,6 +21,61 @@ func TestTableCountSteps(t *testing.T) {
 		if got := tableCount(c.n); got != c.want {
 			t.Errorf("tableCount(%d) = %d, want %d", c.n, got, c.want)
 		}
+	}
+}
+
+// TestTableThresholdsSizes is the measurement behind tableThresholds: the
+// compressed size of every benchmark input, at level 9, with the thresholds at
+// half, as they are, and at twice. It is a measurement, not an assertion, so it
+// runs only with BZIP2_SIZES=1 (`offload test -run TestTableThresholdsSizes -v`
+// with that set through --env).
+func TestTableThresholdsSizes(t *testing.T) {
+	if os.Getenv("BZIP2_SIZES") == "" {
+		t.Skip("set BZIP2_SIZES=1 to measure")
+	}
+	saved := tableThresholds
+	defer func() { tableThresholds = saved }()
+	names, data := benchInputs(t)
+	// A block has to be under 2400 symbols for the thresholds to matter, which is
+	// an input of a few KiB: the whole inputs are one or many full blocks and do
+	// not change at all. So the inputs are also cut into chunks of 256 B to 16 KiB,
+	// 300 chunks each, each compressed as a stream of its own, and the sizes summed.
+	type input struct {
+		name string
+		cuts [][]byte
+	}
+	scales := []float64{0.5, 1, 2, 4, 8} // scales[1] must be 1: the others are shown relative to it
+	var inputs []input
+	for _, name := range names {
+		if strings.HasPrefix(name, "worst-") || name == "random" {
+			continue
+		}
+		inputs = append(inputs, input{name + " whole", [][]byte{data[name]}})
+		for _, size := range []int{256, 1024, 4096, 16384} {
+			var cuts [][]byte
+			for off := len(data[name]) / 3; len(cuts) < 300 && off+size <= len(data[name]); off += size {
+				cuts = append(cuts, data[name][off:off+size])
+			}
+			inputs = append(inputs, input{fmt.Sprintf("%s %d B x%d", name, size, len(cuts)), cuts})
+		}
+	}
+	for _, in := range inputs {
+		var sizes []int
+		for _, scale := range scales {
+			for i, v := range saved {
+				tableThresholds[i] = int(float64(v) * scale)
+			}
+			total := 0
+			for _, c := range in.cuts {
+				total += compressOurs(c)
+			}
+			sizes = append(sizes, total)
+		}
+		line := fmt.Sprintf("%-24s", in.name)
+		for i, s := range sizes {
+			line += fmt.Sprintf("  x%g: %9d (%.4f)", scales[i], s, float64(s)/float64(sizes[1]))
+		}
+		t.Log(line)
 	}
 }
 

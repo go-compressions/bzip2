@@ -3,31 +3,35 @@
 
 package bzip2
 
-// groupSize is how many symbols share one selector. It is fixed by the format.
-const groupSize = 50
-
 // refinePasses is how many times the table assignment is redone. Each pass
 // assigns every group to the table that codes it in the fewest bits, then
 // rebuilds every table from the groups it was given; the total never grows, and
 // it flattens out after a handful of passes.
 const refinePasses = 4
 
+// tableThresholds are the block sizes, in symbols, below which a block uses
+// 2, 3, 4 and 5 tables; at or above the last it uses 6.
+//
+// They are the reference's: compress.c, sendMTFValues, picks nGroups with
+// `if (s->nMTF < 200) nGroups = 2; else if (< 600) 3; else if (< 1200) 4; else
+// if (< 2400) 5; else 6` (read in libarchive/bzip2, version 1.1.0 of 6 September
+// 2010, the reference's successor). This package took them from there,
+// they were not found by measuring. What was measured afterwards is that moving
+// them does not pay: TestTableThresholdsSizes (BZIP2_SIZES=1) shows the output
+// at half, the same and twice these thresholds on the benchmark inputs, and the
+// README quotes the figures. It is a variable only so that test can move them.
+var tableThresholds = [4]int{200, 600, 1200, 2400}
+
 // tableCount picks how many tables to use for a block of n symbols.
 //
 // A table costs its code lengths -- tens of bytes -- and a selector costs a few
 // bits per group, so a table only pays for itself when there are enough groups
-// for it to specialise. The thresholds are where, on the corpora in the README,
-// one more table stopped shrinking the output.
+// for it to specialise; see tableThresholds for where the limits come from.
 func tableCount(n int) int {
-	switch {
-	case n < 200:
-		return 2
-	case n < 600:
-		return 3
-	case n < 1200:
-		return 4
-	case n < 2400:
-		return 5
+	for i, limit := range tableThresholds {
+		if n < limit {
+			return i + 2
+		}
 	}
 	return 6
 }

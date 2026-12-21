@@ -52,27 +52,41 @@ type node struct {
 func buildLengths(weight []int64, lengths []uint8) bool {
 	n := len(weight)
 	nodes := make([]node, 0, 2*n)
-	live := make([]int32, 0, n)
+	leaves := make([]int32, 0, n)
 	for i := range weight {
 		nodes = append(nodes, node{weight: weight[i], left: -1, right: -1})
-		live = append(live, int32(i))
+		leaves = append(leaves, int32(i))
 	}
-	// Repeatedly join the two lightest. A heap would be faster; the alphabet
-	// here is at most 258 symbols and this runs once per block, so the simple
-	// version is the one that is obviously right.
-	for len(live) > 1 {
-		slices.SortFunc(live, func(a, b int32) int {
-			if nodes[a].weight != nodes[b].weight {
-				if nodes[a].weight < nodes[b].weight {
-					return -1
-				}
-				return 1
+	// Join the two lightest until one is left, with two queues instead of a
+	// re-sorted list. The leaves are sorted once, lightest first (equal weights by
+	// symbol); the joined nodes are made in non-decreasing weight, so they are
+	// already a sorted queue of their own, and the two lightest are always at the
+	// front of one queue or the other. A tie goes to the leaf, which is the lower
+	// node number, so the tree is the one a sorted list gives. This runs up to 30
+	// times per block (every table, every refinement pass), hence no re-sorting.
+	slices.SortFunc(leaves, func(a, b int32) int {
+		if nodes[a].weight != nodes[b].weight {
+			if nodes[a].weight < nodes[b].weight {
+				return -1
 			}
-			return int(a - b)
-		})
-		a, b := live[0], live[1]
+			return 1
+		}
+		return int(a - b)
+	})
+	next := n // the first joined node, the front of the second queue
+	pop := func() int32 {
+		if len(leaves) > 0 && (next == len(nodes) || nodes[leaves[0]].weight <= nodes[next].weight) {
+			i := leaves[0]
+			leaves = leaves[1:]
+			return i
+		}
+		next++
+		return int32(next - 1)
+	}
+	for len(leaves)+len(nodes)-next > 1 {
+		a := pop()
+		b := pop()
 		nodes = append(nodes, node{weight: nodes[a].weight + nodes[b].weight, left: a, right: b})
-		live = append(live[2:], int32(len(nodes)-1))
 	}
 
 	ok := true
