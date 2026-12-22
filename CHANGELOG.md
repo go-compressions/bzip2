@@ -17,6 +17,19 @@
   are the decoder's alone (0 per stream when reused, 5 or 6 fresh); a selector is
   refused at the sixth one bit at the latest.
 
+- `TestAllocationsPerStream` failed once on main CI (macOS arm64: 1 allocation
+  with a reused Reader, want 0) although the same commit passed on the PR and
+  everywhere else. AllocsPerRun counts every malloc of the process, so the
+  measurement is now pinned: private sink and buffer instead of io.Discard's
+  pooled ReadFrom, collector off with a full collection before each attempt, and
+  the minimum of five attempts (a decoder allocation is on every run, a foreign
+  one is not). The bound is unchanged (0 reused, at most 6 fresh). The source of
+  the stray allocation was not reproduced (300 runs at GOGC=1 on linux/amd64 all
+  read 0), so this is a hardening, not a proven root cause.
+- doc.go, the `tableThresholds` comment and the README now agree on the figures
+  (+0.02% binary, +0.93% tar) and on the thresholds finding; the README says
+  where the pre-multi-table sizes were measured.
+
 ### Known defect
 
 - Speed against `bzip2 -9` 1.0.8 on a Go binary: 1410 ms against 1225 ms

@@ -47,7 +47,7 @@
 // # How good is it
 //
 // Within about 1% of the reference on large inputs: a 17 MB Go binary is 0.01%
-// larger than bzip2 -9 makes it, 33 MB of Go source in a tar 0.95% larger.
+// larger than bzip2 -9 makes it (0.02%), 33 MB of Go source in a tar 0.93% larger.
 //
 // Each block uses two to six Huffman tables, more for longer blocks. Groups of
 // fifty symbols start spread over the tables in order, then four passes move each
