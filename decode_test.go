@@ -499,7 +499,8 @@ func TestAReaderNeedsNoConstructor(t *testing.T) {
 //
 // Main CI once read 1 allocation for a reused Reader on macOS arm64 (want 0)
 // although the same commit read 0 everywhere else, and the CAUSE IS UNKNOWN: it
-// was never reproduced (500 runs on linux/amd64 read 0). AllocsPerRun counts
+// was never reproduced (300 runs of an earlier version of this test at GOGC=1,
+// and 500 of this one, all on linux/amd64, read 0). AllocsPerRun counts
 // every malloc of the process, so something outside the decoder may have run in
 // the window, but nothing says what. The measurement is therefore only
 // hardened, not fixed: a private sink and buffer, the collector off with a full
@@ -508,9 +509,11 @@ func TestAReaderNeedsNoConstructor(t *testing.T) {
 // minimum; an intermittent one is not). If the flake returns, this comment is
 // the place to record what was found.
 //
-// Fresh-Reader bound: 4 allocations measured on linux/amd64, 5 seen on macOS
-// arm64 (main CI log); the bound is 5, the largest measured, so a new
-// allocation fails it on every platform measured.
+// Fresh-Reader bound (freshBound, in race_off_test.go and race_on_test.go): 4
+// allocations without the race detector, 5 with it; the split is the detector,
+// not the platform (CI runs -race and reads 5 on every platform, a plain run
+// reads 4). Each mode is held to what it measures, so one new allocation fails
+// either.
 func TestAllocationsPerStream(t *testing.T) {
 	stream := compressed(t, pattern(200000), 1)
 	src := bytes.NewReader(stream)
@@ -542,8 +545,8 @@ func TestAllocationsPerStream(t *testing.T) {
 		drainTo(z)
 	})
 	t.Logf("fresh Reader: %v allocations per stream, reused Reader: %v", fresh, reused)
-	if fresh > 5 || reused > 0 {
-		t.Fatalf("%v allocations with a fresh Reader (want at most 5), %v with a reused one (want 0)", fresh, reused)
+	if fresh > freshBound || reused > 0 {
+		t.Fatalf("%v allocations with a fresh Reader (want at most %d), %v with a reused one (want 0)", fresh, freshBound, reused)
 	}
 }
 
