@@ -16,10 +16,12 @@ const refinePasses = 4
 // `if (s->nMTF < 200) nGroups = 2; else if (< 600) 3; else if (< 1200) 4; else
 // if (< 2400) 5; else 6` (read in libarchive/bzip2, version 1.1.0 of 6 September
 // 2010, the reference's successor). This package took them from there,
-// they were not found by measuring. What was measured afterwards is that moving
-// them does not pay: TestTableThresholdsSizes (BZIP2_SIZES=1) shows the output
-// at half, the same and twice these thresholds on the benchmark inputs, and the
-// README quotes the figures. It is a variable only so that test can move them.
+// they were not found by measuring. What was measured afterwards:
+// TestTableThresholdsSizes (BZIP2_SIZES=1) scales them. Whole inputs do not move
+// (their blocks use six tables either way), but small streams shrink by about
+// 5-24% with higher thresholds, so the reference's values are not the best for
+// them; that is a follow-up (README, CHANGELOG), not done here. It is a variable
+// only so that test can move them.
 var tableThresholds = [4]int{200, 600, 1200, 2400}
 
 // tableCount picks how many tables to use for a block of n symbols.

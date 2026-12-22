@@ -13,11 +13,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
 )
+
+// sink discards what it is given and, unlike io.Discard, has no ReadFrom and no
+// pooled buffer.
+type sink struct{}
+
+func (sink) Write(p []byte) (int, error) { return len(p), nil }
 
 // drain reads r to its end or to limit bytes, whichever is first.
 func drain(r io.Reader, limit int64) (out []byte, err error, capped bool) {
@@ -488,22 +496,44 @@ func TestAReaderNeedsNoConstructor(t *testing.T) {
 // The source is one bytes.Reader reset between runs, so its allocation (one per
 // stream if made each time, as the benchmark does) is not counted: these are the
 // decoder's own.
+//
+// The measurement is pinned down against what is not the decoder's. AllocsPerRun
+// counts every malloc of the process, so a collection, a runtime helper or the
+// pool behind io.Discard's ReadFrom (emptied by each GC) can add one; main CI
+// once read 1 for a reused Reader on macOS arm64 although the same commit
+// read 0 everywhere else. So: a private sink and buffer (no pool), the
+// collector off and a full collection before each attempt, and the minimum of
+// several attempts. An allocation of the decoder's own happens on every run, so
+// it is in the minimum; a foreign one is intermittent and is not.
 func TestAllocationsPerStream(t *testing.T) {
 	stream := compressed(t, pattern(200000), 1)
 	src := bytes.NewReader(stream)
-	fresh := testing.AllocsPerRun(5, func() {
-		src.Reset(stream)
-		if _, err := io.Copy(io.Discard, NewReader(src)); err != nil {
+	buf := make([]byte, 32<<10)
+	drainTo := func(z io.Reader) {
+		if _, err := io.CopyBuffer(sink{}, z, buf); err != nil {
 			t.Fatal(err)
 		}
+	}
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	least := func(f func()) float64 {
+		best := -1.0
+		for range 5 {
+			runtime.GC()
+			if n := testing.AllocsPerRun(5, f); best < 0 || n < best {
+				best = n
+			}
+		}
+		return best
+	}
+	fresh := least(func() {
+		src.Reset(stream)
+		drainTo(NewReader(src))
 	})
 	z := NewReader(src)
-	reused := testing.AllocsPerRun(5, func() {
+	reused := least(func() {
 		src.Reset(stream)
 		z.Reset(src)
-		if _, err := io.Copy(io.Discard, z); err != nil {
-			t.Fatal(err)
-		}
+		drainTo(z)
 	})
 	t.Logf("fresh Reader: %v allocations per stream, reused Reader: %v", fresh, reused)
 	if fresh > 6 || reused > 0 {

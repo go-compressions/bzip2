@@ -104,8 +104,12 @@ transform more to find redundancy in.
 Within about 1% of the reference on large inputs, against bzip2 1.0.8 -9
 (`BenchmarkVsReference`): +0.02% on a 17.3 MB Go binary (6 423 718 bytes against
 6 422 514), +0.93% on 33.6 MB of Go source in a tar (4 269 278 against
-4 230 132), -0.05% on random bytes. Before the multi-table coder the gap was
-+2.8% on the binary, +5.6% on the tar and +2.7% on 100 KiB of text.
+4 230 132), -0.05% on random bytes. Before the multi-table coder (v0.3.0, one
+table per block) the gap was +2.8% on the binary, +5.6% on the tar and +2.7% on
+100 KiB of text. Those three sizes were measured on the build host (Ryzen), not
+re-run on the EPYC host of the speed table below, and no v0.3.0 speed was
+measured on the EPYC either; sizes do not depend on the host, speeds do, so no
+before/after speed is claimed.
 
 Speed, single core, against `bzip2 -9` 1.0.8, one set of figures: faster on the
 tar, on random bytes and on repetitive input, **slower on a Go binary**, which
