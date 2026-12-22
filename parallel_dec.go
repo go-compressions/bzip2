@@ -358,11 +358,7 @@ func validHeader(b []byte) bool {
 }
 
 func (s *parState) take() *seg {
-	it, ok := <-s.pl.out
-	if !ok {
-		return nil
-	}
-	return it
+	return <-s.pl.out // nil once the pipeline has closed the channel
 }
 
 // parRead is Read for the parallel pipeline.

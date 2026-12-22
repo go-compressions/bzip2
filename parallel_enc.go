@@ -98,9 +98,6 @@ func (z *Writer) finishAll() {
 // appendBits appends data (whole bytes) and then the low n (< 8) bits of acc.
 // When the stream is byte-aligned the bytes go straight to the writer.
 func (b *bitWriter) appendBits(data []byte, acc uint64, n uint) {
-	if b.err != nil {
-		return
-	}
 	if b.n == 0 {
 		b.drain()
 		if b.err == nil {
