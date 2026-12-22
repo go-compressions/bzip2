@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased (proposed v0.3.1)
+## Unreleased (after v0.3.1)
+
+- Test and doc nits from the #12/#15 reviews: `TestAllocationsPerStream` now
+  says the cause of the macOS flake is UNKNOWN (the io.Discard pool theory below
+  is a guess, not a finding) and bounds a fresh Reader at 5 allocations (4
+  measured on linux/amd64, 5 on macOS arm64) instead of 6; doc.go says 0.02%,
+  as measured.
+
+## v0.3.1
 
 ### Changed
 
@@ -14,16 +22,17 @@
 ### Fixed
 
 - README: one coherent set of speed figures; the decoder's allocation counts
-  are the decoder's alone (0 per stream when reused, 5 or 6 fresh); a selector is
+  are the decoder's alone (0 per stream when reused, 4 fresh on linux/amd64, 5 on macOS arm64); a selector is
   refused at the sixth one bit at the latest.
 
 - `TestAllocationsPerStream` failed once on main CI (macOS arm64: 1 allocation
   with a reused Reader, want 0) although the same commit passed on the PR and
   everywhere else. AllocsPerRun counts every malloc of the process, so the
-  measurement is now pinned: private sink and buffer instead of io.Discard's
+  measurement is now hardened (the cause is unknown; the io.Discard pool was
+  one guess, unconfirmed): private sink and buffer instead of io.Discard's
   pooled ReadFrom, collector off with a full collection before each attempt, and
   the minimum of five attempts (a decoder allocation is on every run, a foreign
-  one is not). The bound is unchanged (0 reused, at most 6 fresh). The source of
+  one is not). The bound was 0 reused, at most 6 fresh (tightened to 5 after). The source of
   the stray allocation was not reproduced (300 runs at GOGC=1 on linux/amd64 all
   read 0), so this is a hardening, not a proven root cause.
 - doc.go, the `tableThresholds` comment and the README now agree on the figures
