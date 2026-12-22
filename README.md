@@ -34,9 +34,10 @@ ours):
 | Go binary, 17.3 MB | 544 ms | 283 ms | 1.92 |
 | text tar | 563 ms | 355 ms | 1.58 |
 
-and it allocates 1 time per stream when the Reader is reused through `Reset`
-(5 or 6 for a fresh `NewReader`, which allocates its buffers) instead of
-400-800 for the standard library's. The Huffman tables are a
+and the decoder allocates 0 times per stream when the Reader is reused through
+`Reset` (5 on amd64 and 6 on arm64 for a fresh `NewReader`, which allocates its buffers), as measured by
+`TestAllocationsPerStream` with the source reader reset rather than counted,
+instead of 400-800 for the standard library's. The Huffman tables are a
 10-bit lookup table with a tree behind it for longer codes, the bits are refilled
 64 at a time, and the block CRC is slicing-by-8. It refuses what the standard
 library refuses (`StructuralError`, same texts, but a type of this package: code
@@ -77,13 +78,13 @@ decoder's is what a header can make it allocate.
   order equals rotation order), and its suffixes are sorted with SA-IS (Nong,
   Zhang and Chan), taken from Go's `index/suffixarray` (BSD, see
   `LICENSE.go-sais`). There is no fallback sorter and no input that is slow:
-  8 MiB of one byte, of period 2 or of a Fibonacci word, take 24-184 ms where
-  the reference `bzip2 -9` takes 50-1295 ms (the table below). The old prefix-doubling sort
+  8 MiB of one byte, of period 2 or of a Fibonacci word, take 38-332 ms where
+  the reference `bzip2 -9` takes 100-2142 ms (the table below). The old prefix-doubling sort
   is kept in the tests as the oracle, and a fuzz target compares the two.
 - The sorter's arrays (about 9 bytes per block byte at most) belong to the
   `Writer` and are reused by every block.
 - **The decoder reads no more than it needs to refuse.** A selector is an index in
-  unary and is refused at the seventh one bit, so an endless run of ones costs
+  unary and is refused at the sixth one bit at the latest (there are at most six trees), so an endless run of ones costs
   one buffer, not the input (a test feeds it 64 MiB of `0xFF` and asserts that
   at most two buffers were read). The other loops driven by the input are
   bounded by a counter or by the length of the input: run lengths are refused
@@ -100,40 +101,59 @@ transform more to find redundancy in.
 
 ## How good is it
 
-Smaller than the input, and bigger than the reference:
+Within about 1% of the reference on large inputs, against bzip2 1.0.8 -9
+(`BenchmarkVsReference`): +0.02% on a 17.3 MB Go binary (6 423 718 bytes against
+6 422 514), +0.93% on 33.6 MB of Go source in a tar (4 269 278 against
+4 230 132), -0.05% on random bytes. Before the multi-table coder the gap was
++2.8% on the binary, +5.6% on the tar and +2.7% on 100 KiB of text.
 
-| | 106 KB of English-like text |
-|---|---|
-| `bzip2 -9` | 11 526 bytes |
-| this | 13 123 bytes (+13.9%) |
+Speed, single core, against `bzip2 -9` 1.0.8, one set of figures: faster on the
+tar, on random bytes and on repetitive input, **slower on a Go binary**, which
+is an open defect (0.87 of the reference's speed). Measured on one exclusive
+core of an AMD EPYC 7702 host, Go 1.27.5, the reference and this package
+interleaved per input, 1-minute load under 1. Times in ms, one input at a time:
 
-On large inputs the gap is smaller: +5.5% on a 17 MB Go binary, +5.2% on 33 MB
-of Go source in a tar, -0.1% on random bytes (measured against bzip2 1.0.8 -9).
-Speed, single core, against `bzip2 -9` 1.0.8: faster on text, random and
-repetitive input, and within about 2.5% of it on a Go binary (0.975 of its speed
-there). Measured on one exclusive core (two hardware threads) of a shared
-build host, Go 1.27.5, medians of 7 interleaved rounds, 1-minute load 7 to 9,
-the reference being `bzip2 -9`; "before" is the previous prefix-doubling sort,
-run on the same inputs in the same rounds. Times in ms:
+| input | this | `bzip2 -9` | reference/this |
+|---|---|---|---|
+| Go binary, 17.3 MB | 1410 | 1225 | 0.87 |
+| text tar, 33.6 MB | 2072 | 3108 | 1.50 |
+| random, 8 MiB | 895 | 982 | 1.10 |
+| equal bytes, 8 MiB | 71.5 | 159.5 | 2.23 |
+| period 2, 8 MiB | 264 | 1605 | 6.07 |
+| Fibonacci, 8 MiB | 332 | 2142 | 6.45 |
 
-| input | before | now | `bzip2 -9` | before/now | reference/now |
+The worst case is linear: no input is slow. The gap on the Go binary is the
+price of the multi-table stage (four reassignment passes over the groups);
+one pass costs less time and more bytes (on another host, 851 ms and
+6 520 761 bytes against 936 ms and 6 456 597 with four), so fewer passes are not
+a better trade, and the defect stays open.
+
+Each block uses two to six Huffman tables, more of them for longer blocks. The
+groups of fifty symbols start spread over the tables in order, and four passes
+then move every group to the table that codes it in the fewest bits and rebuild
+the tables from what they were given. The code lengths come from a two-queue
+construction (one sort of the leaves, then the joined nodes are produced in
+order), identical in output to the sorted-list one.
+
+The table count comes from the block's symbol count with the reference's
+thresholds (compress.c, `sendMTFValues`): under 200 symbols 2 tables, under 600
+3, under 1200 4, under 2400 5, otherwise 6. They were not found by measuring.
+`TestTableThresholdsSizes` (set `BZIP2_SIZES=1`) scales them and sums the
+compressed sizes of 300 chunks of a Go binary and of the tar (sizes relative to
+the current thresholds):
+
+| chunks of | x0.5 | x1 | x2 | x4 | x8 |
 |---|---|---|---|---|---|
-| text, 100 KiB | 8.97 | 4.63 | 5.48 | 1.94 | 1.18 |
-| Go binary, 23.6 MB | 2368 | 1193 | 1164 | 1.98 | 0.975 |
-| text tar, 17.0 MB | 1563 | 513 | 1067 | 3.05 | 2.08 |
-| random, 8 MiB | 714 | 523 | 559 | 1.37 | 1.07 |
-| equal bytes, 8 MiB | 44.0 | 23.5 | 49.9 | 1.87 | 2.12 |
-| period 2, 8 MiB | 721 | 141 | 879 | 5.11 | 6.24 |
-| Fibonacci, 8 MiB | 1092 | 184 | 1295 | 5.93 | 7.03 |
+| 256 B | 1.0087 | 1.0000 | 0.8839 | 0.8839 | 0.8839 |
+| 1 KiB | 1.0895 | 1.0000 | 0.8956 | 0.8685 | 0.7612 |
+| 4 KiB | 1.0013 | 1.0000 | 0.9435 | 0.8750 | 0.8047 |
+| 16 KiB | 1.0000 | 1.0000 | 0.9994 | 0.9963 | 0.9751 |
 
-The worst case is linear: period 2 and the Fibonacci word are the inputs the old
-sort handled worst (5-6 times slower than now); equal bytes was not one of them.
-
-The gap is one thing, and it is named rather than hidden. bzip2 may use up to
-**six** Huffman tables per block and spends four passes deciding which group of
-fifty symbols each codes best. This writer emits the **two** the format requires
-as a minimum, identical, with every selector choosing the first. Adding the
-iteration is the obvious next step and changes no bit of the framing around it.
+(the Go binary; the tar shows the same trend, 0.84-0.94 at x4). Whole inputs are unchanged at
+every scale, since their blocks use six tables anyway. Higher thresholds would
+shrink small streams by 5-24%, so the reference's thresholds are not the best
+for them; this is left as is here and recorded in the CHANGELOG as a follow-up (choosing
+the table count per block, or raising the thresholds).
 
 ## Verified by other people's decoders
 

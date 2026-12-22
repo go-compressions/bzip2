@@ -404,7 +404,8 @@ func (s *endlessOnes) Read(p []byte) (int, error) {
 
 // TestAnEndlessRunOfSelectorBitsIsRefusedEarly: a selector is an index in unary,
 // so a header that is followed by nothing but one bits must be refused at the
-// seventh, not after the whole input (where the count of ones would also wrap
+// sixth one bit at the latest (the most trees there can be), not after the
+// whole input (where the count of ones would also wrap
 // on a 32-bit int).
 func TestAnEndlessRunOfSelectorBitsIsRefusedEarly(t *testing.T) {
 	var buf bytes.Buffer
@@ -484,6 +485,9 @@ func TestAReaderNeedsNoConstructor(t *testing.T) {
 
 // TestAllocationsPerStream measures what the README quotes: allocations to
 // decode one stream through a fresh Reader and through a Reader that is Reset.
+// The source is one bytes.Reader reset between runs, so its allocation (one per
+// stream if made each time, as the benchmark does) is not counted: these are the
+// decoder's own.
 func TestAllocationsPerStream(t *testing.T) {
 	stream := compressed(t, pattern(200000), 1)
 	src := bytes.NewReader(stream)
@@ -502,8 +506,8 @@ func TestAllocationsPerStream(t *testing.T) {
 		}
 	})
 	t.Logf("fresh Reader: %v allocations per stream, reused Reader: %v", fresh, reused)
-	if fresh > 8 || reused > 2 {
-		t.Fatalf("%v allocations with a fresh Reader (want at most 8), %v with a reused one (want at most 2)", fresh, reused)
+	if fresh > 6 || reused > 0 {
+		t.Fatalf("%v allocations with a fresh Reader (want at most 6), %v with a reused one (want 0)", fresh, reused)
 	}
 }
 

@@ -190,39 +190,27 @@ func (z *Writer) writeBlock(data []byte, crc uint32) {
 	z.syms = syms
 	alphaSize := len(used) + 2
 
-	freq := make([]int32, alphaSize)
-	for _, s := range syms {
-		freq[s]++
-	}
-	lengths := codeLengths(freq, alphaSize)
-	codes := assignCodes(lengths)
-
 	z.bw.writeBits(48, blockMagic)
 	z.bw.writeBits(32, uint64(crc))
 	z.bw.writeZeroBit() // randomised: deprecated, and the decoder refuses a 1
 	z.bw.writeBits(24, uint64(origPtr))
 	z.writeSymbolMap(used)
 
-	// TWO tables, identical, and every selector choosing the first.
-	//
-	// The format requires between two and six, so two is the fewest that is
-	// legal. The reference spends four passes assigning groups of fifty symbols
-	// to whichever of six tables codes them best, which is where a good part of
-	// bzip2's ratio comes from; this writer does not, yet. What it produces is a
-	// correct archive that every decoder reads, which is the thing to have first.
-	const numTables = 2
-	z.bw.writeBits(3, numTables)
-	numSelectors := (len(syms) + 49) / 50
-	z.bw.writeBits(15, uint64(numSelectors))
-	for range numSelectors {
-		// Move-to-front of an all-zero list is all zeros, and zero in unary is a
-		// single clear bit.
-		z.bw.writeZeroBit()
+	// Between two and six tables, each group of fifty symbols coded by whichever
+	// of them is cheapest for it; see chooseTables.
+	nTables := tableCount(len(syms))
+	lengths, sel := chooseTables(syms, alphaSize, nTables)
+	codes := make([][]uint32, nTables)
+	for t := range codes {
+		codes[t] = assignCodes(lengths[t])
 	}
-	for range numTables {
-		z.writeLengths(lengths)
+	z.bw.writeBits(3, uint64(nTables))
+	z.bw.writeBits(15, uint64(len(sel)))
+	z.writeSelectors(sel, nTables)
+	for _, l := range lengths {
+		z.writeLengths(l)
 	}
-	z.bw.writeSymbols(syms, lengths, codes)
+	z.writeGroups(syms, sel, lengths, codes)
 }
 
 // writeSymbolMap says which byte values the block uses, as a bitmap of bitmaps:

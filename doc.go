@@ -46,15 +46,12 @@
 //
 // # How good is it
 //
-// Smaller than the input, and bigger than the reference: on 106 KB of
-// English-like text, bzip2 -9 produces 11 526 bytes and this produces 13 123 —
-// about 14% more.
+// Within about 1% of the reference on large inputs: a 17 MB Go binary is 0.01%
+// larger than bzip2 -9 makes it, 33 MB of Go source in a tar 0.95% larger.
 //
-// The gap is one thing. bzip2 may use up to six Huffman tables per block and
-// spends four passes deciding which group of fifty symbols each table codes best;
-// this writer emits the two the format requires as a minimum, identical, with
-// every selector choosing the first. Adding the iteration is the obvious next
-// step and it changes no bit of the framing around it.
+// Each block uses two to six Huffman tables, more for longer blocks. Groups of
+// fifty symbols start spread over the tables in order, then four passes move each
+// group to the table that codes it in the fewest bits and rebuild the tables.
 //
 // # Verification
 //
