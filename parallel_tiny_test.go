@@ -6,6 +6,7 @@ package bzip2
 import (
 	"bytes"
 	"io"
+	"math/rand/v2"
 	"runtime"
 	"testing"
 	"time"
@@ -70,6 +71,41 @@ func TestParallelManyTinyStreams(t *testing.T) {
 				t.Errorf("parallel %v, serial %v", bestP, sTime)
 			}
 		})
+	}
+}
+
+// TestParallelTinyFallbackSwitches asserts the fallback itself, on both sides
+// of its condition: many tiny segments end parallel mode, a few big ones do not.
+func TestParallelTinyFallbackSwitches(t *testing.T) {
+	tiny := bytes.Repeat(encodeWith(t, text(1000, 8), 1, 1), 4096)
+	r := NewReaderOptions(bytes.NewReader(tiny), WithConcurrency(4))
+	defer r.Close()
+	if _, err := io.ReadFull(r, make([]byte, 1000*400)); err != nil {
+		t.Fatal(err)
+	}
+	if r.par != nil {
+		t.Error("still parallel after 400 tiny streams")
+	}
+	rest, err := io.ReadAll(r)
+	if err != nil || len(rest) != 1000*(4096-400) {
+		t.Fatalf("rest: %d bytes, %v", len(rest), err)
+	}
+
+	// Segments of at least parTinyBytes on average keep the parallel path, even
+	// past parTinyAfter of them.
+	noise := make([]byte, 2*parTinyBytes)
+	rng := rand.New(rand.NewPCG(1, 2))
+	for i := range noise {
+		noise[i] = byte(rng.Uint32())
+	}
+	big := bytes.Repeat(encodeWith(t, noise, 1, 1), 2*parTinyAfter)
+	r2 := NewReaderOptions(bytes.NewReader(big), WithConcurrency(4))
+	defer r2.Close()
+	if _, err := io.ReadFull(r2, make([]byte, 2*parTinyBytes*(parTinyAfter+8))); err != nil {
+		t.Fatal(err)
+	}
+	if r2.par == nil {
+		t.Error("left parallel mode on segments that are not tiny")
 	}
 }
 
