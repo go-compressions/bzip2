@@ -188,9 +188,11 @@ single-stream file, and ahead of `lbzip2` on the large inputs; compression is on
 Where we lose, honestly: `lbzip2` compresses faster than we do at every thread
 count on binary and text (about 1.3x at N=4 and 1.35x at N=6 on text; 1.2x
 single core), and on many-block inputs of repetitive data it is faster in both
-directions. Single-core binary compression is 6% slower than `bzip2 -9`. Our
-output is about 5% larger than `bzip2 -9` on binary and text (the encoder uses
-one Huffman table). A stream with few blocks cannot use more cores than it has
+directions. The compression columns of these tables were measured before the
+multi-table Huffman coder (see the section on it below): that coder shrinks the
+output to within +0.02% (binary) and +0.93% (tar) of `bzip2 -9` and costs
+compression time (0.87 of `bzip2 -9`'s speed on a Go binary, single core, per the
+CHANGELOG), so the compression figures here are to be re-measured. A stream with few blocks cannot use more cores than it has
 blocks, and `worst-fibonacci` decompression does not scale (one dominant block).
 
 ## Levels are a block size

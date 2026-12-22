@@ -12,11 +12,9 @@ profile (not their output).
 ### Added
 
 - `MaxConcurrency` (64): `WithConcurrency` is capped at it.
-- `Reader.Close` and `Reader.Reset` wait for the goroutine reading the source.
 - The parallel decoder falls back to the serial one for streams of very many
   tiny blocks or concatenated tiny streams, and no longer copies its buffered
   tail at every block magic (it allocated 12 GiB for 2 MiB of one-byte streams).
-
 - **Multi-core compression.** Blocks are compressed concurrently and written in
   order. The output is byte-identical to the serial encoder's for every
   concurrency value (a test asserts it for 1, 2, 3 and 8, at levels 1 and 9, on
@@ -31,8 +29,9 @@ profile (not their output).
 - `WithConcurrency(n)`, `WithLevel(level)`, `NewWriterOptions`,
   `NewReaderOptions`. The default is `runtime.GOMAXPROCS(0)`; `1` is the exact
   serial path.
-- `Reader.Close`, which stops the decoder's goroutines. A Reader that is
-  dropped without `Close` is cleaned up by the garbage collector.
+- `Reader.Close`, which stops the decoder's goroutines and waits for the one
+  reading the source (so does `Reset`). A Reader that is dropped without
+  `Close` is cleaned up by the garbage collector.
 - `FuzzParallelDecode`, with its corpus.
 
 ### Changed
