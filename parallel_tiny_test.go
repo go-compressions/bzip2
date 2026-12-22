@@ -138,7 +138,10 @@ func (b *blockingSource) Read(p []byte) (int, error) {
 // TestParallelCloseWaitsForTheSource: Close (and Reset) must not return while the
 // goroutine reading the source is still inside Read.
 func TestParallelCloseWaitsForTheSource(t *testing.T) {
-	stream := encodeWith(t, text(5000, 5), 1, 1)
+	withKnobs(t, 0, 1<<20)
+	// Several blocks: the first one is delivered once the next magic is seen,
+	// while the splitter goes on to block in Read at the end of the data.
+	stream := encodeWith(t, text(450000, 5), 1, 1)
 	for _, how := range []string{"close", "reset"} {
 		t.Run(how, func(t *testing.T) {
 			src := &blockingSource{r: bytes.NewReader(stream), entered: make(chan struct{}), release: make(chan struct{})}
