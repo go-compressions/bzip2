@@ -1,6 +1,20 @@
 # Changelog
 
-## Unreleased (proposed v0.3.1)
+## Unreleased (after v0.3.1)
+
+- Test and doc nits from the #12/#15 reviews: `TestAllocationsPerStream` now
+  says the cause of the macOS flake is UNKNOWN (the io.Discard pool theory in
+  the v0.3.1 entry is a guess, not a finding), and the fresh-Reader bound
+  depends on the race detector: at most 4 without `-race`, 5 with it (measured
+  on linux/amd64 through offload, both modes; CI runs `-race` and reads 5 on
+  all four platforms). doc.go says 0.02%, as measured. README states the same allocation
+  figures (4 fresh, 5 under `-race`, 0 reused) instead of an amd64/arm64 split.
+- Erratum about v0.3.1: its "5 or 6 fresh" allocation figure and the claim that
+  the 5/6 split was a platform difference were wrong. The split is the race
+  detector (4 without `-race`, 5 with it), not amd64 against arm64, and the
+  bound of 6 was looser than anything measured.
+
+## v0.3.1
 
 ### Changed
 

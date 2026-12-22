@@ -497,14 +497,23 @@ func TestAReaderNeedsNoConstructor(t *testing.T) {
 // stream if made each time, as the benchmark does) is not counted: these are the
 // decoder's own.
 //
-// The measurement is pinned down against what is not the decoder's. AllocsPerRun
-// counts every malloc of the process, so a collection, a runtime helper or the
-// pool behind io.Discard's ReadFrom (emptied by each GC) can add one; main CI
-// once read 1 for a reused Reader on macOS arm64 although the same commit
-// read 0 everywhere else. So: a private sink and buffer (no pool), the
-// collector off and a full collection before each attempt, and the minimum of
-// several attempts. An allocation of the decoder's own happens on every run, so
-// it is in the minimum; a foreign one is intermittent and is not.
+// Main CI once read 1 allocation for a reused Reader on macOS arm64 (want 0)
+// although the same commit read 0 everywhere else, and the CAUSE IS UNKNOWN: it
+// was never reproduced (300 runs of an earlier version of this test at GOGC=1,
+// and 500 of this one, all on linux/amd64, read 0). AllocsPerRun counts
+// every malloc of the process, so something outside the decoder may have run in
+// the window, but nothing says what. The measurement is therefore only
+// hardened, not fixed: a private sink and buffer, the collector off with a full
+// collection before each attempt, and the minimum of several attempts (an
+// allocation of the decoder's own happens on every run, so it is in the
+// minimum; an intermittent one is not). If the flake returns, this comment is
+// the place to record what was found.
+//
+// Fresh-Reader bound (freshBound, in race_off_test.go and race_on_test.go): 4
+// allocations without the race detector, 5 with it; the split is the detector,
+// not the platform (CI runs -race and reads 5 on every platform, a plain run
+// reads 4). Each mode is held to what it measures, so one new allocation fails
+// either.
 func TestAllocationsPerStream(t *testing.T) {
 	stream := compressed(t, pattern(200000), 1)
 	src := bytes.NewReader(stream)
@@ -536,8 +545,8 @@ func TestAllocationsPerStream(t *testing.T) {
 		drainTo(z)
 	})
 	t.Logf("fresh Reader: %v allocations per stream, reused Reader: %v", fresh, reused)
-	if fresh > 6 || reused > 0 {
-		t.Fatalf("%v allocations with a fresh Reader (want at most 6), %v with a reused one (want 0)", fresh, reused)
+	if fresh > freshBound || reused > 0 {
+		t.Fatalf("%v allocations with a fresh Reader (want at most %d), %v with a reused one (want 0)", fresh, freshBound, reused)
 	}
 }
 
