@@ -35,7 +35,7 @@ ours):
 | text tar | 563 ms | 355 ms | 1.58 |
 
 and the decoder allocates 0 times per stream when the Reader is reused through
-`Reset` (5 on amd64 and 6 on arm64 for a fresh `NewReader`, which allocates its buffers), as measured by
+`Reset` (4 for a fresh `NewReader`, which allocates its buffers, or 5 under `-race`), as measured by
 `TestAllocationsPerStream` with the source reader reset rather than counted,
 instead of 400-800 for the standard library's. The Huffman tables are a
 10-bit lookup table with a tree behind it for longer codes, the bits are refilled
