@@ -299,6 +299,11 @@ func (pl *pipeline) split(src io.Reader, buf []byte) {
 // for magics: it is what the splitter does once the consumer has fallen back.
 func (pl *pipeline) passthrough(src io.Reader, buf []byte, start int64, err error) {
 	zero := 0
+	// Reads land in the unused tail of one array and each segment is a capped
+	// view of what a read filled: a short read (a one-byte reader) costs no
+	// allocation; a new array is made only when this one is full.
+	arr := make([]byte, splitChunk)
+	used := 0
 	for {
 		if len(buf) > 0 || err != nil {
 			if !pl.send(&seg{kind: segCont, start: start, buf: buf, n: len(buf), last: err != nil, err: err}) {
@@ -309,10 +314,13 @@ func (pl *pipeline) passthrough(src io.Reader, buf []byte, start int64, err erro
 		if err != nil {
 			return
 		}
-		buf = make([]byte, splitChunk)
+		if used == len(arr) {
+			arr, used = make([]byte, splitChunk), 0
+		}
 		var n int
-		n, err = src.Read(buf)
-		buf = buf[:n]
+		n, err = src.Read(arr[used:])
+		buf = arr[used : used+n : used+n]
+		used += n
 		if n == 0 && err == nil {
 			if zero++; zero >= 100 {
 				err = io.ErrNoProgress

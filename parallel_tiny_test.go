@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"runtime"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -106,6 +107,33 @@ func TestParallelTinyFallbackSwitches(t *testing.T) {
 	}
 	if r2.par == nil {
 		t.Error("left parallel mode on segments that are not tiny")
+	}
+}
+
+// TestParallelPassthroughShortReads is the regression test for the fallback
+// path allocating a full buffer per Read: a one-byte reader over many small
+// streams must cost the parallel decoder about what it costs the serial one.
+func TestParallelPassthroughShortReads(t *testing.T) {
+	plain := text(1000, 8)
+	stream := bytes.Repeat(encodeWith(t, plain, 1, 1), 1400)
+	want := bytes.Repeat(plain, 1400)
+	stats := func(conc int) (alloc uint64) {
+		runtime.GC()
+		var m0, m1 runtime.MemStats
+		runtime.ReadMemStats(&m0)
+		r := NewReaderOptions(iotest.OneByteReader(bytes.NewReader(stream)), WithConcurrency(conc))
+		out, err := io.ReadAll(r)
+		if err != nil || !bytes.Equal(out, want) {
+			t.Fatalf("concurrency %d: %d bytes, %v", conc, len(out), err)
+		}
+		r.Close()
+		runtime.ReadMemStats(&m1)
+		return m1.TotalAlloc - m0.TotalAlloc
+	}
+	s, p := stats(1), stats(4)
+	t.Logf("serial %d MiB, parallel %d MiB", s>>20, p>>20)
+	if p > s+64<<20 {
+		t.Errorf("parallel allocated %d MiB, serial %d MiB", p>>20, s>>20)
 	}
 }
 
