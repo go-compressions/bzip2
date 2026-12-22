@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"encoding/binary"
 	"io"
+	"runtime"
 	"slices"
 )
 
@@ -189,9 +190,19 @@ type Reader struct {
 	lengths [258]uint8
 	scratch [258]codeSym
 	tables  [maxTrees]huffTable
+
+	// The parallel pipeline; see parallel_dec.go. workers is how many blocks are
+	// decoded at once (0: GOMAXPROCS, 1: serial); par is non-nil only while the
+	// pipeline is in use, and try asks the first Read to decide whether to start it.
+	workers int
+	try     bool
+	par     *parState
+	pipe    *pipeline
+	cleanup runtime.Cleanup
 }
 
-// NewReader returns a Reader that decompresses r.
+// NewReader returns a Reader that decompresses r, using up to GOMAXPROCS cores
+// on streams with several blocks. See NewReaderOptions and WithConcurrency.
 func NewReader(r io.Reader) *Reader {
 	z := &Reader{}
 	z.Reset(r)
@@ -200,6 +211,8 @@ func NewReader(r io.Reader) *Reader {
 
 // Reset discards the state and starts decompressing r, keeping the buffers.
 func (z *Reader) Reset(r io.Reader) {
+	z.stopPipeline(true)
+	z.try = z.workers != 1
 	if z.in == nil {
 		z.in = make([]byte, inBufSize)
 	}
@@ -282,6 +295,15 @@ func (z *Reader) bits(n uint) uint32 {
 
 // Read implements io.Reader.
 func (z *Reader) Read(p []byte) (int, error) {
+	if z.par != nil {
+		return z.parRead(p)
+	}
+	if z.try {
+		z.try = false
+		if z.startParallel(); z.par != nil {
+			return z.parRead(p)
+		}
+	}
 	for {
 		if z.err != nil {
 			return 0, z.err

@@ -434,7 +434,8 @@ func TestAnEndlessRunOfSelectorBitsIsRefusedEarly(t *testing.T) {
 	}
 	_ = bw.close()
 	src := &endlessOnes{limit: 64 << 20}
-	r := NewReader(io.MultiReader(&buf, src))
+	// Serial: the parallel reader reads ahead by design (see the parallel tests).
+	r := NewReaderOptions(io.MultiReader(&buf, src), WithConcurrency(1))
 	_, err := io.ReadAll(r)
 	var se StructuralError
 	if !errors.As(err, &se) || !strings.Contains(err.Error(), "tree index too large") {

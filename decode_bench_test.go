@@ -43,7 +43,7 @@ func BenchmarkDecode(b *testing.B) {
 		})
 		b.Run(name+"/ours", func(b *testing.B) {
 			b.SetBytes(int64(len(raw)))
-			z := NewReader(nil)
+			z := NewReaderOptions(nil, WithConcurrency(1)) // single core
 			for range b.N {
 				z.Reset(bytes.NewReader(stream))
 				n, err := io.Copy(io.Discard, z)
