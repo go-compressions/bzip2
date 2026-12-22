@@ -211,7 +211,7 @@ func NewReader(r io.Reader) *Reader {
 
 // Reset discards the state and starts decompressing r, keeping the buffers.
 func (z *Reader) Reset(r io.Reader) {
-	z.stopPipeline()
+	z.stopPipeline(true)
 	z.try = z.workers != 1
 	if z.in == nil {
 		z.in = make([]byte, inBufSize)

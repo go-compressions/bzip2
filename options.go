@@ -8,6 +8,10 @@ import (
 	"runtime"
 )
 
+// MaxConcurrency is the largest number of blocks processed at the same time:
+// WithConcurrency and the GOMAXPROCS default are capped at it.
+const MaxConcurrency = 64
+
 // An Option configures NewWriterOptions or NewReaderOptions.
 type Option func(*config)
 
@@ -30,7 +34,9 @@ func WithLevel(level int) Option { return func(c *config) { c.level = level } }
 // too: the parallel decoder falls back to the serial one whenever it cannot
 // prove that it found the blocks the serial decoder would have found.
 //
-// More blocks in flight cost memory; see the README for the formula.
+// More blocks in flight cost memory; see the README for the formula. An n above
+// MaxConcurrency (64) is lowered to it, so that neither a caller's mistake nor a
+// host with hundreds of cores can ask for gigabytes.
 func WithConcurrency(n int) Option { return func(c *config) { c.concurrency = n } }
 
 func newConfig(opts []Option) config {
@@ -41,6 +47,7 @@ func newConfig(opts []Option) config {
 	if c.concurrency < 1 {
 		c.concurrency = runtime.GOMAXPROCS(0)
 	}
+	c.concurrency = min(c.concurrency, MaxConcurrency)
 	return c
 }
 

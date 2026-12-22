@@ -5,7 +5,17 @@ the minor.
 
 ## Unreleased (proposed v0.4.0)
 
+Proposed version: **v0.4.0** (MINOR below v1): `NewWriter`, `NewWriterLevel` and
+`NewReader` are parallel by default now, which changes their CPU and memory
+profile (not their output).
+
 ### Added
+
+- `MaxConcurrency` (64): `WithConcurrency` is capped at it.
+- `Reader.Close` and `Reader.Reset` wait for the goroutine reading the source.
+- The parallel decoder falls back to the serial one for streams of very many
+  tiny blocks or concatenated tiny streams, and no longer copies its buffered
+  tail at every block magic (it allocated 12 GiB for 2 MiB of one-byte streams).
 
 - **Multi-core compression.** Blocks are compressed concurrently and written in
   order. The output is byte-identical to the serial encoder's for every

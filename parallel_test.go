@@ -624,6 +624,8 @@ func barePipeline() *pipeline {
 		stop:   make(chan struct{}),
 		skipc:  make(chan struct{}),
 		maxSeg: 1 << 20,
+
+		splitDone: make(chan struct{}),
 	}
 }
 
@@ -797,6 +799,9 @@ func TestParallelDecoderBombIsStreamed(t *testing.T) {
 	if len(z) > 1<<20 {
 		t.Fatalf("the bomb is %d bytes", len(z))
 	}
+	// The soft limit makes the collector work for it; the bound below is the
+	// pipeline's footprint (README formula, 2 workers: about 30 MiB) with room.
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(128 << 20))
 	defer debug.SetGCPercent(debug.SetGCPercent(20))
 	runtime.GC()
 	var m runtime.MemStats
@@ -828,7 +833,7 @@ func TestParallelDecoderBombIsStreamed(t *testing.T) {
 		t.Fatalf("%d bytes, %v", n, err)
 	}
 	_ = r.Close()
-	if grown := int64(peak.Load()) - int64(base); grown > 160<<20 {
+	if grown := int64(peak.Load()) - int64(base); grown > 64<<20 {
 		t.Fatalf("the heap grew by %d MiB to decode a 192 MiB stream: it is not streamed", grown>>20)
 	}
 }

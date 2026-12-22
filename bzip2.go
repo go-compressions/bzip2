@@ -86,7 +86,7 @@ func newWriter(w io.Writer, level int) *Writer {
 		level: level,
 	}
 	z.block = make([]byte, 0, level*100000)
-	z.setConcurrency(runtime.GOMAXPROCS(0))
+	z.setConcurrency(min(runtime.GOMAXPROCS(0), MaxConcurrency))
 	z.bw.writeBits(8, 'B')
 	z.bw.writeBits(8, 'Z')
 	z.bw.writeBits(8, 'h')

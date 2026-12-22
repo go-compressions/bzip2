@@ -132,12 +132,24 @@ call `Close` (or drop it; a cleanup stops the goroutines).
   roughly 9-10 MB per extra context at level 9. Decoder: about `N + 2`
   contexts of about 6 MiB, plus the queued segments (at most `2N + 2`, each
   capped by a fixed segment limit, so a stream with no magic is refused after a
-  bounded read-ahead instead of being buffered). The bomb tests assert a refusal
-  under `GOMEMLIMIT`.
+  bounded read-ahead instead of being buffered). `TestBombsUnderMemoryLimits`
+  (Linux) re-runs a 192 MiB decompression bomb and an endless run without
+  magics in a child process with `GOMEMLIMIT=256MiB` and an address-space limit
+  (`RLIMIT_AS`, the in-process `ulimit -v`): the bomb must stream through, the
+  endless run must be refused with a `StructuralError`.
+- **Concurrency is capped** at `MaxConcurrency` (64): a larger `WithConcurrency`
+  is lowered to it, so a caller cannot ask for an unbounded number of contexts.
+  Streams made of very many tiny blocks or streams (a mean segment under 8 KiB
+  after 64 segments) fall back to the serial decoder, which is faster there than
+  the hand-offs; concatenated tiny streams cost what the serial path costs.
+  `Close` and `Reset` wait for the goroutine that reads the source, so it never
+  outlives them (they block while the source's `Read` blocks).
 
 ### Speed
 
-Host: AMD Ryzen 9 7950X (shared; Go 1.27.5, linux/amd64), pinned physical cores,
+Host: a private AMD Ryzen 9 7950X (shared; Go 1.27.5, linux/amd64; the figures
+are not reproducible on other hardware, rerun `go test -bench` and the tools
+named below there), pinned physical cores,
 median of 3 interleaved rounds, 1-minute load below 8. `lbzip2` 2.5,
 `pbzip2` 1.1.13, the distribution's `bzip2`. Times in ms; ours / `bzip2 -9` / `lbzip2` /
 `pbzip2`, with `-n N` / `-pN` for N threads.
@@ -167,9 +179,10 @@ last row; it is not the whole machine):
 | worst-fibonacci | 4 | 76 / 1298 / 116 / 425 | 120 / 129 / 48 / 125 |
 
 Where we win: single-core decompression (1.2-1.8x faster than `bzip2` and
-`pbzip2`, ahead of `lbzip2` on random data); multi-core decompression is 4-6x
-faster (5-8x) than `pbzip2`, which does not scale on a single-stream file, and ahead
-of `lbzip2` on the large inputs; compression is on par with or ahead of
+`pbzip2`, ahead of `lbzip2` on random data); multi-core decompression is
+4.4-5.2x faster than `pbzip2` at 4 cores and 6.5-7.7x at 6 cores in the table
+above (for example binary 439/57 at N=6), because `pbzip2` does not scale on a
+single-stream file, and ahead of `lbzip2` on the large inputs; compression is on par with or ahead of
 `pbzip2`.
 
 Where we lose, honestly: `lbzip2` compresses faster than we do at every thread

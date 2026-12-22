@@ -43,6 +43,11 @@ var (
 )
 
 const (
+	// After parTinyAfter segments whose mean length is below parTinyBytes, the
+	// Reader decodes serially: a real block is tens of KiB at least.
+	parTinyAfter = 64
+	parTinyBytes = 8 << 10
+
 	splitChunk = 64 << 10
 	maxBlock   = 900000
 	parOutCap  = 2 << 20 // decoded bytes a worker produces ahead of the consumer
@@ -114,8 +119,10 @@ type pipeline struct {
 	free  chan *pctx // decoder contexts; nil means "not allocated yet"
 	stop  chan struct{}
 	skipc chan struct{} // closed when the consumer has given up on the workers
-	once  sync.Once
-	skip  sync.Once
+	// splitDone is closed when the splitter has returned: it reads no more.
+	splitDone chan struct{}
+	once      sync.Once
+	skip      sync.Once
 	// maxSeg is parMaxSegment when the pipeline was built: the splitter outlives
 	// the call that made it, so it must not read the package variable.
 	maxSeg int
@@ -131,6 +138,8 @@ func newPipeline(src io.Reader, head []byte, workers int) *pipeline {
 		free:  make(chan *pctx, workers+2),
 		stop:  make(chan struct{}),
 		skipc: make(chan struct{}),
+
+		splitDone: make(chan struct{}),
 
 		maxSeg: parMaxSegment,
 	}
@@ -209,6 +218,7 @@ func (pl *pipeline) send(s *seg) bool {
 
 // split reads the source, finds the magics and sends the segments.
 func (pl *pipeline) split(src io.Reader, buf []byte) {
+	defer close(pl.splitDone)
 	defer close(pl.out)
 	defer close(pl.jobs)
 	var (
@@ -221,6 +231,13 @@ func (pl *pipeline) split(src io.Reader, buf []byte) {
 		err   error
 	)
 	for {
+		select {
+		case <-pl.skipc:
+			// The consumer has gone serial: nobody wants magics any more.
+			pl.passthrough(src, buf, start, err)
+			return
+		default:
+		}
 		i := scan
 		for ; i+5 < len(buf); i++ {
 			if !candTab[buf[i]] {
@@ -241,12 +258,13 @@ func (pl *pipeline) split(src io.Reader, buf []byte) {
 			if hit == segPre {
 				continue
 			}
-			if !pl.send(&seg{kind: kind, start: start, off: off, buf: buf[:j+1], n: j}) {
+			if !pl.send(&seg{kind: kind, start: start, off: off, buf: buf[: j+1 : j+1], n: j}) {
 				return
 			}
-			nb := make([]byte, len(buf)-j, len(buf)-j+j+j>>3+splitChunk)
-			copy(nb, buf[j:])
-			buf = nb
+			// The sent segment is a read-only view of buf[:j+1] (capacity capped);
+			// the splitter goes on in the same array, from j. Appends write past
+			// len(buf), never inside a sent view: no copy, no allocation per magic.
+			buf = buf[j:]
 			start += int64(j)
 			kind, off = hit, ho
 			i = 6 // the loop's i++ makes it 7: past the magic just found
@@ -277,15 +295,45 @@ func (pl *pipeline) split(src io.Reader, buf []byte) {
 	}
 }
 
+// passthrough forwards the rest of the source as plain segments, without looking
+// for magics: it is what the splitter does once the consumer has fallen back.
+func (pl *pipeline) passthrough(src io.Reader, buf []byte, start int64, err error) {
+	zero := 0
+	for {
+		if len(buf) > 0 || err != nil {
+			if !pl.send(&seg{kind: segCont, start: start, buf: buf, n: len(buf), last: err != nil, err: err}) {
+				return
+			}
+			start += int64(len(buf))
+		}
+		if err != nil {
+			return
+		}
+		buf = make([]byte, splitChunk)
+		var n int
+		n, err = src.Read(buf)
+		buf = buf[:n]
+		if n == 0 && err == nil {
+			if zero++; zero >= 100 {
+				err = io.ErrNoProgress
+			}
+		} else {
+			zero = 0
+		}
+	}
+}
+
 // parState is the consumer's side.
 type parState struct {
 	pl        *pipeline
 	stage     int    // 0: waiting for the stream header; 1: chaining blocks
 	pos       uint64 // absolute bit where the next block or end-of-stream magic must start
 	blockSize int
-	prev, it  *seg // the last segment fully used, and the one being examined
-	cur       *seg // the block being delivered
-	off       int  // bytes of cur.ctx.out already delivered
+	prev, it  *seg  // the last segment fully used, and the one being examined
+	cur       *seg  // the block being delivered
+	off       int   // bytes of cur.ctx.out already delivered
+	nseg      int   // segments taken so far, and their bytes: the mean size decides
+	nbytes    int64 // whether the pipeline is worth its hand-offs
 }
 
 // startParallel decides, on the first Read, between the serial decoder and the
@@ -295,6 +343,7 @@ func (z *Reader) startParallel() {
 	if w < 1 {
 		w = runtime.GOMAXPROCS(0)
 	}
+	w = min(w, MaxConcurrency)
 	if w < 2 {
 		return
 	}
@@ -333,21 +382,27 @@ func readFull(src io.Reader, buf []byte) (n int, err error) {
 	return n, nil
 }
 
-// stopPipeline releases the goroutines of a pipeline, if there is one.
-func (z *Reader) stopPipeline() {
-	if z.pipe != nil {
+// stopPipeline releases the goroutines of a pipeline, if there is one. With join
+// it also waits for the splitter to be done with the source, so that the source
+// can be handed to another Reader (Reset) without two goroutines reading it.
+func (z *Reader) stopPipeline(join bool) {
+	if pl := z.pipe; pl != nil {
 		z.cleanup.Stop()
-		z.pipe.shutdown()
+		pl.shutdown()
 		z.pipe = nil
+		if join && pl.splitDone != nil {
+			<-pl.splitDone
+		}
 	}
 	z.par = nil
 }
 
 // Close releases the goroutines of a parallel Reader; Read fails afterwards. A
-// serial Reader has nothing to release. A goroutine blocked in the source's
-// Read stays until that Read returns.
+// serial Reader has nothing to release. Close waits for the goroutine that reads
+// the source, so no read of the source is under way once it returns: if the
+// source's Read blocks, so does Close, until that Read returns.
 func (z *Reader) Close() error {
-	z.stopPipeline()
+	z.stopPipeline(true)
 	z.try = false
 	z.err = ErrReaderClosed
 	return nil
@@ -366,7 +421,7 @@ func (z *Reader) parRead(p []byte) (int, error) {
 	s := z.par
 	for {
 		if z.err != nil {
-			z.stopPipeline()
+			z.stopPipeline(false)
 			return 0, z.err
 		}
 		if s.cur != nil {
@@ -402,8 +457,19 @@ func (z *Reader) parRead(p []byte) (int, error) {
 // moving across an end-of-stream), or ends parallel mode.
 func (z *Reader) parAdvance() {
 	s := z.par
+	if s.nseg >= parTinyAfter && s.nbytes/int64(s.nseg) < parTinyBytes {
+		// Many tiny segments (concatenated tiny streams, blocks of a few bytes):
+		// the hand-offs cost more than the decoding they would spread. Nothing is
+		// being delivered here, so the serial decoder can take over at s.pos.
+		z.parFallback()
+		return
+	}
 	it := s.take()
 	s.it = it
+	if it != nil {
+		s.nseg++
+		s.nbytes += int64(it.n)
+	}
 	switch {
 	case it == nil:
 	case s.stage == 0:
