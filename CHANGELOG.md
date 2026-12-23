@@ -3,11 +3,10 @@
 Versions follow [semver](https://semver.org); below v1, a breaking change bumps
 the minor.
 
-## Unreleased (proposed v0.4.0)
+## v0.4.0
 
-Proposed version: **v0.4.0** (MINOR below v1): `NewWriter`, `NewWriterLevel` and
-`NewReader` are parallel by default now, which changes their CPU and memory
-profile (not their output).
+MINOR below v1: `NewWriter`, `NewWriterLevel` and `NewReader` are parallel by
+default now, which changes their CPU and memory profile (not their output).
 
 ### Added
 
@@ -40,6 +39,10 @@ profile (not their output).
   (hence the MINOR bump). Memory grows with the concurrency; see the README for
   the formula. Pass `WithConcurrency(1)` to `NewWriterOptions` /
   `NewReaderOptions` for the old footprint.
+- CI no longer runs on hosted macOS: the package has no darwin-specific code
+  and arm64 is covered by the `ubuntu-24.04-arm` lane. `TestAllocationsPerStream`,
+  last seen flaky on macOS, is now run on a Mac by hand, and nothing enforces
+  that run.
 
 ## v0.3.2
 
