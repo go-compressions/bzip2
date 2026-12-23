@@ -106,8 +106,9 @@ default now, which changes their CPU and memory profile (not their output).
 
 ## v0.2.1 - 2026-12-20
 
-Faster compression, same API (#10). The date is the release's publication date;
-the tag dates from before.
+Faster compression, same API (#10). Tagged and released on the same day: the
+tagged commit is dated 2026-12-20 00:32 UTC and the release was published
+minutes later, at 00:35 UTC.
 
 ### Changed
 
@@ -151,5 +152,6 @@ date shown.
 
 ## v0.1.0 - 2026-12-20
 
-The first tag of the repository, created on 2026-09-25; the release was
-published afterwards, on the date shown.
+Initial release: the first tag of the repository, created on 2026-09-25. The
+release was published afterwards, on the date shown, and its notes say nothing
+more.
