@@ -97,3 +97,59 @@ default now, which changes their CPU and memory profile (not their output).
 - Small streams: higher table-count thresholds would shrink them by 5-24%.
   Follow-up, not done in this change: choose the table count per block, or
   raise the thresholds (measurement in the README).
+
+## v0.3.0 - 2026-12-21
+
+### Added
+
+- A decoder 1.6 to 1.9 times faster than `compress/bzip2` (#11).
+
+## v0.2.1 - 2026-12-20
+
+Faster compression, same API (#10). The date is the release's publication date;
+the tag dates from before.
+
+### Changed
+
+- The block sort is linear-time (SA-IS on the block's least rotation, adapted
+  from Go's `index/suffixarray`; see `LICENSE.go-sais`), replacing the
+  prefix-doubling sort. On a Go binary it is still slightly slower than
+  `bzip2 -9` (0.975 of its speed); it is faster on the other inputs measured.
+- The sort buffers are reused from block to block, so total bytes allocated
+  while compressing fall from 545 to 61 MiB on a Go binary and from 391 to
+  39 MiB on a text tar. They stay allocated as long as the `Writer` is reachable.
+
+### Output
+
+- The format is unchanged, and the output is byte-identical to v0.2.0 on the
+  inputs measured. On some periodic blocks the 24-bit origin pointer can name
+  another, equal rotation: the compressed bytes then differ from v0.2.0, with the
+  same length and the same decoded data. This matters only when compressed
+  files are compared or hashed across versions.
+- The size gap to `bzip2 -9` is unchanged (+2.8% on the Go binary, +5.6% on the
+  tar): the writer still uses a single Huffman code per block.
+
+### Other
+
+- Fuzz: a nightly workflow that fuzzes every target (#8).
+- Audit for memory bombs: none found, and tests pin why (#6).
+- Go toolchain bumps (#4, #5, #7).
+
+## v0.2.0 - 2026-12-20
+
+The tag was created on 2026-10-04; the release was published afterwards, on the
+date shown.
+
+- CI pins Go 1.27.1 instead of `stable` (#3).
+
+## v0.1.1 - 2026-12-20
+
+The tag was created on 2026-09-26; the release was published afterwards, on the
+date shown.
+
+- README: the organisation's banner for this repository (#2).
+
+## v0.1.0 - 2026-12-20
+
+The first tag of the repository, created on 2026-09-25; the release was
+published afterwards, on the date shown.
