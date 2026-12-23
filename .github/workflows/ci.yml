@@ -8,10 +8,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # No macOS lane: the package has no darwin-specific code, arm64 is
+        # exercised by ubuntu-24.04-arm, and the hosted macOS job often got no
+        # runner at all, which blocked every merge for hours. The suite is run
+        # on a Mac before each release (see TestAllocationsPerStream).
         include:
           - { os: ubuntu-latest, arch: amd64 }
           - { os: ubuntu-24.04-arm, arch: arm64 }
-          - { os: macos-latest, arch: arm64 }
           - { os: windows-latest, arch: amd64 }
     runs-on: ${{ matrix.os }}
     steps:
