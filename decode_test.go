@@ -509,7 +509,8 @@ func TestAReaderNeedsNoConstructor(t *testing.T) {
 // allocation of the decoder's own happens on every run, so it is in the
 // minimum; an intermittent one is not). If the flake returns, this comment is
 // the place to record what was found. CI no longer has a macOS lane, so the
-// platform where it was seen is covered only by the pre-release run on a Mac.
+// platform where it was seen is covered only by a manual run on a Mac, which
+// nothing enforces.
 //
 // Fresh-Reader bound (freshBound, in race_off_test.go and race_on_test.go): 4
 // allocations without the race detector, 5 with it; the split is the detector,
