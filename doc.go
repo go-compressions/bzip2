@@ -14,7 +14,8 @@
 // This package is the encoder, and a decoder that is faster than the standard
 // library's (about 1.6 to 1.9 times, single core): a 10-bit lookup table in front
 // of the Huffman tree, 64-bit refills, a slicing-by-8 CRC. It refuses what
-// compress/bzip2 refuses, checks both checksums and reads concatenated streams.
+// compress/bzip2 refuses, checks both checksums and reads concatenated streams,
+// or exactly one stream with [WithSingleStream].
 //
 //	z := bzip2.NewWriter(f)
 //	io.Copy(z, src)

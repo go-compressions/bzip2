@@ -526,6 +526,11 @@ func (z *Reader) parFinal(it *seg) bool {
 		z.err = io.EOF
 		return true
 	}
+	if z.single {
+		// Bytes follow, or the source failed here, or its end is not known yet: the
+		// serial decoder tells them apart.
+		return false
+	}
 	if endByte+4 > len(it.buf) || !validHeader(it.buf[endByte:]) {
 		return false
 	}
