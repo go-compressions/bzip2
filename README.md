@@ -34,15 +34,19 @@ ours):
 | Go binary, 17.3 MB | 544 ms | 283 ms | 1.92 |
 | text tar | 563 ms | 355 ms | 1.58 |
 
-and the decoder allocates 0 times per stream when the Reader is reused through
-`Reset` (4 for a fresh `NewReader`, which allocates its buffers, or 5 under `-race`), as measured by
-`TestAllocationsPerStream` with the source reader reset rather than counted,
-instead of 400-800 for the standard library's. The Huffman tables are a
-10-bit lookup table with a tree behind it for longer codes, the bits are refilled
-64 at a time, and the block CRC is slicing-by-8. It refuses what the standard
-library refuses (`StructuralError`, same texts, but a type of this package: code
-that matches the standard library's `bzip2.StructuralError` with `errors.As`
-must match this one), checks the block and stream CRCs, takes its memory from
+and on one core (`WithConcurrency(1)`, or `GOMAXPROCS=1`) the decoder allocates
+0 times per stream when the Reader is reused through `Reset` (4 for a fresh
+`NewReader`, which allocates its buffers, or 5 under `-race`), as measured by
+`TestAllocationsPerStream` with the source reader reset rather than counted;
+`compress/bzip2` has no `Reset`, so it allocates its buffers again for every
+stream. On several cores, which is the default, a reused Reader allocates for
+each input: a 256 KiB buffer to see whether the input ends inside it, and, when
+it does not, the goroutines that decode its blocks and their buffers. The Huffman
+tables are a 10-bit lookup table with a tree behind it for longer codes, the bits
+are refilled 64 at a time, and the block CRC is slicing-by-8. It refuses what the
+standard library refuses (`StructuralError`, same texts, but a type of this
+package: code that matches the standard library's `bzip2.StructuralError` with
+`errors.As` must match this one), checks the block and stream CRCs, takes its memory from
 the declared level (`level * 400 KB`) and reads concatenated streams. A zero
 `Reader` works once it has been `Reset`.
 
@@ -274,16 +278,18 @@ the table count per block, or raising the thresholds).
 
 ## Verified by other people's decoders
 
-Every archive in the tests is read back by two decoders this project did not
-write:
+The encoder's round-trip corpus (15 inputs, from empty to 40 kB) and an archive
+of several blocks are read back by two decoders this project did not write:
 
-- **`compress/bzip2`**, which checks both checksums;
-- **the reference `bzip2` binary**, including `bzip2 -t`, which verifies rather
-  than merely parses.
+- **`compress/bzip2`**, which checks both checksums, on every machine, the corpus
+  at levels 1 and 9;
+- **the reference `bzip2` binary**, the corpus at level 9, including `bzip2 -t`,
+  which verifies rather than merely parses. These checks are skipped where the
+  program is not installed.
 
 An **empty stream is compared byte for byte** with the reference's, at three
 levels: an empty bzip2 file has no block in it, so nothing is left to choose and
-the two outputs must be the same bytes.
+the two outputs must be the same bytes. This check too needs the program.
 
 Beyond that, the tests assert what no decoder can: that something was actually
 **compressed**. A writer that stored its input verbatim inside a valid frame

@@ -56,10 +56,11 @@
 //
 // # Verification
 //
-// Every archive in the tests is read back by two decoders written by other
-// people: the standard library's compress/bzip2, and the reference bzip2 binary
-// where one exists — including `bzip2 -t`, which checks both checksums rather
-// than merely parsing. An empty stream is compared BYTE FOR BYTE with the
+// The encoder's round-trip corpus and an archive of several blocks are read back
+// by two decoders written by other people: the standard library's
+// compress/bzip2, and the reference bzip2 binary where one is installed (for the
+// corpus, `bzip2 -t` too, which checks both checksums rather than merely
+// parsing). Where it is installed, an empty stream is compared BYTE FOR BYTE with the
 // reference's, at three levels, because an empty bzip2 file has no block in it
 // and so nothing is left to choose.
 package bzip2

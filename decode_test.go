@@ -490,6 +490,14 @@ func TestAReaderNeedsNoConstructor(t *testing.T) {
 // stream if made each time, as the benchmark does) is not counted: these are the
 // decoder's own.
 //
+// Both figures are the SERIAL decoder's. AllocsPerRun sets GOMAXPROCS to 1 while
+// it counts, and the default concurrency is read from GOMAXPROCS, so NewReader is
+// serial here whatever the machine; on several cores a Reader allocates for each
+// stream, reused or not, and this test does not see it. The reused Reader asks
+// for one core by name. The fresh one does not, because NewReaderOptions costs
+// one allocation of its own (the config it hands to the options), which is not
+// the decoder's.
+//
 // Main CI once read 1 allocation for a reused Reader on macOS arm64 (want 0)
 // although the same commit read 0 everywhere else, and the CAUSE IS UNKNOWN: it
 // was never reproduced (300 runs of an earlier version of this test at GOGC=1,
@@ -533,7 +541,7 @@ func TestAllocationsPerStream(t *testing.T) {
 		src.Reset(stream)
 		drainTo(NewReader(src))
 	})
-	z := NewReader(src)
+	z := NewReaderOptions(src, WithConcurrency(1))
 	reused := least(func() {
 		src.Reset(stream)
 		z.Reset(src)
