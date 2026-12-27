@@ -51,6 +51,12 @@ Differences, all of them:
 - **After a run-length count byte it forgets the previous byte**, as the format's
   reference does, where `compress/bzip2` lets `AAAA` `0` `AAAA` continue a run:
   such a stream decodes to different bytes.
+- **`WithSingleStream()` has no counterpart there.** `NewReaderOptions(r,
+  WithSingleStream())` reads exactly one stream: whatever follows it, another
+  stream included, is a `StructuralError` ("data after the end of the stream")
+  returned after the first stream's bytes. It is for a format that holds one
+  stream and whose other readers would stop there, so that data they never see
+  is refused instead of being appended.
 - **Against the `bzip2` program**, this decoder and `compress/bzip2` agree with
   each other and both differ from it twice: bytes after the last stream are an
   error here, where `bzip2 -dc` ignores them and exits 0; and a Huffman code
@@ -93,6 +99,9 @@ decoder's is what a header can make it allocate.
   end of the input, in time linear in it.
 - `FuzzRoundTrip` (arbitrary bytes, split and level) is read back by the standard
   library's decoder, which checks both checksums.
+- `FuzzSingleStream` holds `WithSingleStream` to the default reader: the same
+  answer at every concurrency, never a byte the default reader would not have
+  given, and nothing accepted that it refuses.
 
 ## Multi-core
 

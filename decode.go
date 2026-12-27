@@ -147,7 +147,7 @@ func (t *huffTable) walk(cs []codeSym, level, depth uint, prefix uint32) uint16 
 //
 // Like the standard library's decoder, and unlike the bzip2 program, a Reader
 // reports bytes after the last stream as an error, and accepts a Huffman code
-// that is incomplete.
+// that is incomplete. With WithSingleStream a second stream is such an error too.
 //
 // A Reader reads from its source in chunks, so it may consume more than the
 // stream: the bytes after the last stream are not recoverable from the source.
@@ -169,6 +169,7 @@ type Reader struct {
 	nacc   uint // valid bits at the top of acc; bits below them are zero or the next data
 	err    error
 
+	single    bool // WithSingleStream: nothing may follow the first stream
 	started   bool // the first stream's "BZ" was read
 	inBlock   bool
 	blockSize int
@@ -388,6 +389,10 @@ func (z *Reader) endStream() {
 		} else {
 			z.fail(z.srcErr)
 		}
+		return
+	}
+	if z.single {
+		z.fail(StructuralError("data after the end of the stream"))
 		return
 	}
 	if z.bits(16) != 'B'<<8|'Z' {

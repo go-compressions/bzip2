@@ -18,6 +18,7 @@ type Option func(*config)
 type config struct {
 	level       int
 	concurrency int
+	single      bool
 }
 
 // WithLevel sets the block size of a Writer, level*100 KiB for level in 1..9.
@@ -38,6 +39,16 @@ func WithLevel(level int) Option { return func(c *config) { c.level = level } }
 // MaxConcurrency (64) is lowered to it, so that neither a caller's mistake nor a
 // host with hundreds of cores can ask for gigabytes.
 func WithConcurrency(n int) Option { return func(c *config) { c.concurrency = n } }
+
+// WithSingleStream makes a Reader accept exactly one bzip2 stream. By default
+// concatenated streams are read as one, as the bzip2 program does; with this
+// option anything after the end of the first stream, another stream included, is
+// a StructuralError, returned once the first stream's data has been read.
+//
+// It is for containers whose payload is one stream: a consumer that stops at the
+// end of the first stream and one that reads them all would otherwise see
+// different data in the same file. Reset keeps the option. A Writer ignores it.
+func WithSingleStream() Option { return func(c *config) { c.single = true } }
 
 func newConfig(opts []Option) config {
 	c := config{level: DefaultLevel}
@@ -66,7 +77,7 @@ func NewWriterOptions(w io.Writer, opts ...Option) (*Writer, error) {
 // NewReaderOptions returns a Reader configured by opts.
 func NewReaderOptions(r io.Reader, opts ...Option) *Reader {
 	c := newConfig(opts)
-	z := &Reader{workers: c.concurrency}
+	z := &Reader{workers: c.concurrency, single: c.single}
 	z.Reset(r)
 	return z
 }

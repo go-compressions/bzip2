@@ -3,6 +3,18 @@
 Versions follow [semver](https://semver.org); below v1, a breaking change bumps
 the minor.
 
+## v0.5.0
+
+### Added
+
+- `WithSingleStream()`: a `Reader` that accepts exactly one stream. Anything
+  after it, another stream included, is a `StructuralError` ("data after the end
+  of the stream") returned once the first stream's data has been read. For
+  containers whose payload is one stream and whose other readers stop there. The
+  default is unchanged: concatenated streams are read as one.
+- `FuzzSingleStream`: the option gives the same answer at every concurrency, and
+  accepts nothing the default reader refuses.
+
 ## v0.4.0
 
 MINOR below v1: `NewWriter`, `NewWriterLevel` and `NewReader` are parallel by
