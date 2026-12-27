@@ -5,9 +5,12 @@ package bzip2
 
 import (
 	"bytes"
+	stdbzip2 "compress/bzip2"
 	"errors"
 	"fmt"
 	"io"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -18,10 +21,10 @@ import (
 // has bzip2(1).
 //
 // It follows the format where the two libraries are known to differ: a count
-// byte ends its run whatever its value, zero included. bzip2(1) refuses an
-// incomplete Huffman code (one with unused words), so what such a code means is
-// what the standard library makes of it: see where the words are given out, and
-// plainTrie. An output above limit bytes is refused.
+// byte ends its run whatever its value, zero included. The format
+// gives no meaning to code lengths that leave words unused or ask for more words
+// than there are, so what they mean is what the standard library makes of them:
+// see plainCode and plainTrie. An output above limit bytes is refused.
 func plainDecode(stream []byte, limit int) ([]byte, error) {
 	r := &plainBits{data: stream}
 	var out []byte
@@ -83,7 +86,7 @@ func (r *plainBits) read(n int) uint64 {
 	return v
 }
 
-// plainWord is the code word of a symbol, followed by zeros up to 20 bits.
+// plainWord is the code word of a symbol, on 20 bits: see plainCode.
 type plainWord struct{ bits, sym int }
 
 // plainNode is a symbol when next is nil twice, else the choice of one bit.
@@ -108,6 +111,36 @@ func plainTrie(words []plainWord, bit int) *plainNode {
 		}
 	}
 	return &plainNode{next: [2]*plainNode{plainTrie(side[0], bit-1), plainTrie(side[1], bit-1)}}
+}
+
+// plainCode is the Huffman code in which symbol s has lengths[s] bits, each from
+// 1 to 20.
+//
+// The words are given out downwards from all ones, the longest first and, within
+// a length, the last symbol first; a word of l bits is followed by the one
+// 1<<(20-l) below it, modulo 1<<20. The lengths of a complete code give the
+// canonical one. For the others this is the rule of the standard library: the
+// words are told apart by all their 20 bits, whatever the lengths say, and only
+// two equal words are an error.
+func plainCode(lengths []int) (*plainNode, error) {
+	const all = 1<<20 - 1
+	var words []plainWord
+	taken := make(map[int]bool)
+	word := all
+	for l := 20; l > 0; l-- {
+		for s := len(lengths) - 1; s >= 0; s-- {
+			if lengths[s] != l {
+				continue
+			}
+			if taken[word] {
+				return nil, errors.New("plain: two symbols with one word")
+			}
+			taken[word] = true
+			words = append(words, plainWord{word, s})
+			word = (word - 1<<(20-l)) & all
+		}
+	}
+	return plainTrie(words, 19), nil
 }
 
 func plainBlock(r *plainBits, blockSize, limit int) ([]byte, error) {
@@ -168,23 +201,10 @@ func plainBlock(r *plainBits, blockSize, limit int) ([]byte, error) {
 			}
 			lengths[s] = length
 		}
-		// Words are given out downwards from all ones, the longest first and,
-		// within a length, the last symbol first. A word of l bits takes
-		// 1<<(20-l) of the 1<<20 words of 20 bits.
-		var words []plainWord
-		free := 1 << 20
-		for l := 20; l > 0; l-- {
-			for s := len(lengths) - 1; s >= 0; s-- {
-				if lengths[s] != l {
-					continue
-				}
-				if free -= 1 << (20 - l); free < 0 {
-					return nil, errors.New("plain: oversubscribed code")
-				}
-				words = append(words, plainWord{free, s})
-			}
+		var err error
+		if trie[t], err = plainCode(lengths); err != nil {
+			return nil, err
 		}
-		trie[t] = plainTrie(words, 19)
 	}
 
 	// Huffman, zero runs and move-to-front give the last column of the sorted
@@ -342,11 +362,96 @@ func TestPlainDecodeRefusesDamage(t *testing.T) {
 	}
 }
 
+// paths writes in codes and lengths the bits that lead to each symbol under n.
+func (n *plainNode) paths(code uint32, length uint8, codes []uint32, lengths []uint8) {
+	if n.next[0] == nil {
+		codes[n.sym], lengths[n.sym] = code, length
+		return
+	}
+	for bit, next := range n.next {
+		next.paths(code<<1|uint32(bit), length+1, codes, lengths)
+	}
+}
+
+// TestPlainCodeIsTheirs takes every set of four code lengths from 1 to 5,
+// complete or not. The standard library and this package must read back what is
+// written in the code plainCode makes of the set, and must refuse the set when
+// plainCode does. The data has no count of zero, so all of them must agree on it.
+func TestPlainCodeIsTheirs(t *testing.T) {
+	const sets = 5 * 5 * 5 * 5
+	// Runs below four carry no count, so these bytes are their own coding.
+	data := []byte("A\x00\x00AAA\x00AA\x00\x00\x00A\x00A")
+	bwt, _ := transform(data)
+	if syms, used := moveToFront(bwt); len(used) != 2 || !slices.Contains(syms, 0) ||
+		!slices.Contains(syms, 1) || !slices.Contains(syms, 2) {
+		t.Fatalf("the data does not use all four symbols: %v", syms)
+	}
+	// Eight A's whose run ends in a count of zero: the standard library is wrong
+	// on these, and the arbiter decides.
+	zero, eight := []byte("AAAA\x00AAAA\x00"), bytes.Repeat([]byte("A"), 8)
+
+	accepted := 0
+	for set := range sets {
+		want := []int{1 + set%5, 1 + set/5%5, 1 + set/25%5, 1 + set/125}
+		hdr := make([]uint8, 4)
+		for s, l := range want {
+			hdr[s] = uint8(l)
+		}
+		codes, lengths := make([]uint32, 4), slices.Clone(hdr)
+		root, refused := plainCode(want)
+		if refused == nil {
+			accepted++
+			root.paths(0, 0, codes, lengths)
+		}
+		stream := craftCoded(data, data, hdr, lengths, codes)
+		for _, d := range []struct {
+			name string
+			r    io.Reader
+		}{
+			{"the standard library", stdbzip2.NewReader(bytes.NewReader(stream))},
+			{"this package", NewReader(bytes.NewReader(stream))},
+		} {
+			got, err := io.ReadAll(d.r)
+			if refused != nil {
+				if err == nil || !strings.Contains(err.Error(), "equal symbols in Huffman tree") {
+					t.Errorf("lengths %v: plainCode says %q, %s says %v", want, refused, d.name, err)
+				}
+				continue
+			}
+			if err != nil || !bytes.Equal(got, data) {
+				t.Errorf("lengths %v: %s read %q, err %v", want, d.name, got, err)
+			}
+		}
+		if refused != nil {
+			continue
+		}
+		stream = craftCoded(zero, eight, hdr, lengths, codes)
+		got, err := io.ReadAll(NewReader(bytes.NewReader(stream)))
+		if !bytes.Equal(got, eight) {
+			t.Errorf("lengths %v: %q instead of eight A's", want, got)
+		}
+		if err := arbitrate(stream, got, err); err != nil {
+			t.Errorf("lengths %v: this package %v", want, err)
+		}
+	}
+	if accepted != 602 {
+		t.Errorf("%d sets of lengths make a code, of %d; want 602", accepted, sets)
+	}
+}
+
 // TestArbitrate: the arbiter accepts the right bytes and nothing else, whatever
 // programs the machine has.
 func TestArbitrate(t *testing.T) {
 	eight := bytes.Repeat([]byte("A"), 8)
-	for _, stream := range [][]byte{zeroCountStream(), []byte(zeroCountFound)} {
+	for _, stream := range [][]byte{
+		zeroCountStream(),
+		[]byte(zeroCountFound),
+		// Code lengths 3 2 2 2, then 3 3 3 1: words are left over.
+		[]byte("BZh11AY&SY\xf5\x9a\x90:\x00\x00\x04D\x00@\x00 \x00 \x00!\xb06/\xfd\xf0\xbb\x92)\u0084\x87\xacԁ\xd0"),
+		[]byte("BZh11AY&SY\xf5\x9a\x90:\x00\x00\x04D\x00@\x00 \x00 \x00!\x8f\f{WAw$S\x85\t\x0fY\xa9\x03\xa0"),
+		// Code lengths 3 2 1 1: more words than there are, no two the same.
+		[]byte("BZh11AY&SY\xf5\x9a\x90:\x00\x00\x04D\x00@\x00 \x00 \x00!\xb6\r\xb1\xffx]\xc9\x14\xe1BC\xd6j@\xe8"),
+	} {
 		if err := arbitrate(stream, eight, nil); err != nil {
 			t.Errorf("the right bytes: %v", err)
 		}

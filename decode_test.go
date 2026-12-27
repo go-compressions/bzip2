@@ -218,10 +218,7 @@ func TestDecodeLongCodes(t *testing.T) {
 // want. tweak may replace the code lengths written in the header, but not the
 // ones the symbols are coded with.
 func craft(raw, want []byte, tweak func([]uint8) []uint8) []byte {
-	var buf bytes.Buffer
-	bw := newBitWriter(&buf)
-	bw.writeBits(32, 'B'<<24|'Z'<<16|'h'<<8|'1')
-	bwt, origPtr := transform(raw)
+	bwt, _ := transform(raw)
 	syms, used := moveToFront(bwt)
 	alphaSize := len(used) + 2
 	freq := make([]int32, alphaSize)
@@ -229,7 +226,21 @@ func craft(raw, want []byte, tweak func([]uint8) []uint8) []byte {
 		freq[s]++
 	}
 	lengths := codeLengths(freq, alphaSize)
-	codes := assignCodes(lengths)
+	hdr := lengths
+	if tweak != nil {
+		hdr = tweak(slicesClone(lengths))
+	}
+	return craftCoded(raw, want, hdr, lengths, assignCodes(lengths))
+}
+
+// craftCoded is craft with the code given: the block header declares the lengths
+// hdr, and symbol s is written as the low lengths[s] bits of codes[s].
+func craftCoded(raw, want []byte, hdr, lengths []uint8, codes []uint32) []byte {
+	var buf bytes.Buffer
+	bw := newBitWriter(&buf)
+	bw.writeBits(32, 'B'<<24|'Z'<<16|'h'<<8|'1')
+	bwt, origPtr := transform(raw)
+	syms, used := moveToFront(bwt)
 	crc := byteCRC(want)
 
 	z := &Writer{bw: bw}
@@ -243,10 +254,6 @@ func craft(raw, want []byte, tweak func([]uint8) []uint8) []byte {
 	bw.writeBits(15, uint64(numSelectors))
 	for range numSelectors {
 		bw.writeZeroBit()
-	}
-	hdr := lengths
-	if tweak != nil {
-		hdr = tweak(slicesClone(lengths))
 	}
 	for range 2 {
 		z.writeLengths(hdr)
