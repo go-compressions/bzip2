@@ -63,15 +63,17 @@ const diffLimit = 16 << 20
 //
 // What it checks, exactly: when both succeed, the bytes are equal; when both
 // fail, nothing more (neither the bytes delivered before the error nor its text
-// is compared); when only one fails, or the bytes differ, the stream must be one
-// of the two known differences below, judged by bzip2(1) when it is installed.
-// When one decoder hits diffLimit only the common prefix is compared.
+// is compared); when only one fails, or the bytes differ, plainDecode arbitrates
+// and this package must give the bytes IT gives. When one decoder hits diffLimit
+// only the common prefix is compared.
 //
-// There is one intended exception. After a run's count byte of ZERO the
+// There is one intended difference. After a run's count byte of ZERO the
 // standard library keeps counting the repeated byte, so a count of 0 followed
 // by the same byte again is read as a continuing run; bzip2 itself starts a
-// fresh run after EVERY count byte. When the two decoders differ, the reference
-// tool arbitrates, and this package must match IT.
+// fresh run after EVERY count byte.
+//
+// The verdict must be the same on every machine, so it never rests on bzip2(1)
+// being there: the program can only add a failure.
 func agree(t testing.TB, name string, stream []byte) {
 	t.Helper()
 	want, werr, wcap := drain(stdbzip2.NewReader(bytes.NewReader(stream)), diffLimit)
@@ -95,33 +97,16 @@ func agree(t testing.TB, name string, stream []byte) {
 	if werr == nil && gerr == nil && bytes.Equal(want, got) {
 		return
 	}
-	if rout, rerr, ok := referenceDecode(stream); ok && rerr == nil && len(rout) < diffLimit {
-		if bytes.Equal(rout, got) && gerr == nil {
-			return
-		}
-		t.Fatalf("%s: stdlib and this package differ, and so do we and the reference (%d vs %d bytes, err %v)",
-			name, len(got), len(rout), gerr)
+	if err := arbitrate(stream, got, gerr); err != nil {
+		t.Fatalf("%s: stdlib gave %d bytes, err %q; this package gave %d bytes, err %q: it %v",
+			name, len(want), errText(werr), len(got), errText(gerr), err)
 	}
-	if werr != nil && gerr == nil {
-		// Two known differences at once. A Huffman code with a superfluous level
-		// (lengths that leave the code incomplete) is read as the standard library
-		// reads it, which is more tolerant than bzip2(1), and that is what makes
-		// the reference refuse; and the standard library fails on the zero count
-		// described above. Both checksums of this package's output matched, so the
-		// bytes are the stream's own.
-		if _, rerr, ok := referenceDecode(stream); ok && rerr != nil {
-			return
-		}
+	// bzip2(1) is a further witness where it is installed. Only what it reads
+	// counts: it refuses a Huffman code with a superfluous level (lengths that
+	// leave the code incomplete), which the standard library and this package read.
+	if rout, rerr, ok := referenceDecode(stream); ok && rerr == nil && !bytes.Equal(rout, got) {
+		t.Fatalf("%s: bzip2(1) gave %d bytes, this package %d others", name, len(rout), len(got))
 	}
-	// Without the bzip2 program the one stream that needs it is judged by a
-	// recorded expectation: eight A's, which TestACountOfZeroEndsTheRun pins and
-	// the program confirms when it is there.
-	if _, _, ok := referenceDecode(stream); !ok && gerr == nil && bytes.Equal(stream, zeroCountStream()) &&
-		bytes.Equal(got, bytes.Repeat([]byte("A"), 8)) {
-		return
-	}
-	t.Fatalf("%s: stdlib gave %d bytes, err %q; this package gave %d bytes, err %q",
-		name, len(want), errText(werr), len(got), errText(gerr))
 }
 
 func TestDecodeRoundTrip(t *testing.T) {

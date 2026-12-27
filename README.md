@@ -65,9 +65,11 @@ Differences, all of them:
 A fuzz target decodes arbitrary bytes with this package and with
 `compress/bzip2`. It compares the bytes when both succeed and nothing else when
 both fail (neither the bytes delivered before the error nor its text); when only
-one fails, or the bytes differ, it asks the `bzip2` program, and it fails unless
-the stream is one of the two differences above. Without the program, the one
-seed that needs it is judged by a recorded expectation.
+one fails, or the bytes differ, a second decoder in the tests, plain and sharing
+nothing with the package, reads the stream, and the target fails unless this
+package gave the same bytes. The verdict is therefore the same on every machine;
+where the `bzip2` program is installed, and reads the stream, its bytes must be
+the same too.
 
 ## Untrusted input
 
