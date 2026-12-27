@@ -42,12 +42,11 @@ and on one core (`WithConcurrency(1)`, or `GOMAXPROCS=1`) the decoder allocates
 stream. On several cores, which is the default, a reused Reader allocates for
 each input: a 256 KiB buffer to see whether the input ends inside it, and, when
 it does not, the goroutines that decode its blocks and their buffers. The Huffman
-tables are a
-10-bit lookup table with a tree behind it for longer codes, the bits are refilled
-64 at a time, and the block CRC is slicing-by-8. It refuses what the standard
-library refuses (`StructuralError`, same texts, but a type of this package: code
-that matches the standard library's `bzip2.StructuralError` with `errors.As`
-must match this one), checks the block and stream CRCs, takes its memory from
+tables are a 10-bit lookup table with a tree behind it for longer codes, the bits
+are refilled 64 at a time, and the block CRC is slicing-by-8. It refuses what the
+standard library refuses (`StructuralError`, same texts, but a type of this
+package: code that matches the standard library's `bzip2.StructuralError` with
+`errors.As` must match this one), checks the block and stream CRCs, takes its memory from
 the declared level (`level * 400 KB`) and reads concatenated streams. A zero
 `Reader` works once it has been `Reset`.
 

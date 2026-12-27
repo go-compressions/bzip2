@@ -3,7 +3,9 @@
 Versions follow [semver](https://semver.org); below v1, a breaking change bumps
 the minor.
 
-## Unreleased
+## v0.5.1
+
+Documentation only: the code of the package is that of v0.5.0.
 
 ### Fixed (documentation)
 
