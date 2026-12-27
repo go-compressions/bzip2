@@ -36,12 +36,13 @@ ours):
 
 and on one core (`WithConcurrency(1)`, or `GOMAXPROCS=1`) the decoder allocates
 0 times per stream when the Reader is reused through `Reset` (4 for a fresh
-`NewReader`, which allocates its buffers, or 5 under `-race`; `NewReaderOptions`
-adds one), as measured by `TestAllocationsPerStream` with
-the source reader reset rather than counted, instead of 400-800 for the standard
-library's. On several cores, which is the default, a reused Reader allocates
-again for each stream: 5 times, measured on streams of 5 kB, 200 kB and 3 MB
-with Go 1.27.5; no test holds that figure. The Huffman tables are a
+`NewReader`, which allocates its buffers, or 5 under `-race`), as measured by
+`TestAllocationsPerStream` with the source reader reset rather than counted;
+`compress/bzip2` has no `Reset`, so it allocates its buffers again for every
+stream. On several cores, which is the default, a reused Reader allocates for
+each input: a 256 KiB buffer to see whether the input ends inside it, and, when
+it does not, the goroutines that decode its blocks and their buffers. The Huffman
+tables are a
 10-bit lookup table with a tree behind it for longer codes, the bits are refilled
 64 at a time, and the block CRC is slicing-by-8. It refuses what the standard
 library refuses (`StructuralError`, same texts, but a type of this package: code
@@ -289,7 +290,7 @@ of several blocks are read back by two decoders this project did not write:
 
 An **empty stream is compared byte for byte** with the reference's, at three
 levels: an empty bzip2 file has no block in it, so nothing is left to choose and
-the two outputs must be the same bytes.
+the two outputs must be the same bytes. This check too needs the program.
 
 Beyond that, the tests assert what no decoder can: that something was actually
 **compressed**. A writer that stored its input verbatim inside a valid frame

@@ -9,7 +9,9 @@ the minor.
 
 - The README gave the decoder's allocation counts (0 per stream when reused)
   without saying that they are the serial decoder's, `WithConcurrency(1)`. The
-  default Reader, on several cores, allocates 5 times per stream.
+  default Reader, on several cores, allocates for each input, reused or not.
+- The README no longer gives "400-800" allocations for `compress/bzip2`: the
+  figure named no input, and no test measured it.
 - The README and the package documentation said that every archive in the tests
   is read back by two foreign decoders. It is the round-trip corpus and one
   archive of several blocks.
